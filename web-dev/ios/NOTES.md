@@ -4,7 +4,7 @@ Findings, decisions and their reasons, kept current as the work goes. "Measured"
 
 ## The repository and what it costs
 
-- `SEMSEM66/TREIOS` is **public** (GitHub API, 2026-11-11), and not marked as a fork.
+- `phantasmoon66/TsukiREforIOS` (originally `SEMSEM66/TREIOS`) is **public** (GitHub API, 2026-11-11), and not marked as a fork.
 - Standard GitHub-hosted runners are free and unlimited for public repositories, macOS included. If the repository were made private, macOS minutes would be billed at $0.062 a minute against the plan's included amount (about ten times the Linux rate); a full run here uses about 30 macOS minutes per simulator version.
 - Release assets are public downloads on a public repository: the app fetches the asset packs with no token (measured: `index.json` answers 200 and a `Range` request 206, through the redirect to `release-assets.githubusercontent.com`). On a private repository they would need a token, and the packs would have to be hosted somewhere else.
 - The game's assets are already public in this repository's tree; publishing them again as release assets changes nothing about who can read them.
@@ -38,7 +38,7 @@ A fat IPA (the way of upstream's Android app, 2.8 GB) is not workable here:
 So:
 
 - **The IPA is thin**: the native shell, `web/app` and the probe's test clips. Measured: 10.2 MB. CI publishes it on every push to `ios`.
-- **The assets are packs**: `web/assets` cut into parts of at most 96 MiB, each a plain concatenation of files, and an `index.json` that lists every part (name, size, SHA-256) and the files in it (path, size). No archive format, no third-party code to read it. Measured: 35 parts, 2,797,198,712 bytes, 10,517 files, built in 9 s; CI publishes them as assets of the release `ios-latest`.
+- **The assets are packs**: `web/assets` cut into parts of at most 96 MiB, each a plain concatenation of files, and an `index.json` that lists every part (name, size, SHA-256) and the files in it (path, size). No archive format, no third-party code to read it. Measured: 35 parts, 2,797,198,712 bytes, 10,517 files, built in 9 s; CI publishes them as assets of the pre-release `ios-assets` (kept separate from the `ios-latest` IPA release).
 - **The app downloads them on first launch** into `Library/Application Support/assets`: one part at a time, resumable (HTTP `Range` onto the partly downloaded file), each part checked against its SHA-256, extracted and deleted before the next one starts, so the phone needs the size of the game plus one part. The folder is excluded from iCloud backup. The source address can be changed on the download screen.
 - A part is named after its own hash, and each folder of `web/assets` starts a new part, so a part that has not changed between two builds is neither uploaded nor downloaded again (measured: a second CI run with the same assets uploaded nothing).
 - After the download the game makes no connection. The assets are in the app's data container, which iOS keeps across updates and re-signing as long as the bundle ID stays the same (the same Apple ID with the same tool keeps it the same). **needs device**: that a re-signed install really keeps them.
