@@ -127,6 +127,10 @@ final class AssetDownloader: NSObject, URLSessionDataDelegate {
         return url
     }
 
+    deinit {
+        session?.invalidateAndCancel()
+    }
+
     func start() {
         guard runTask == nil else { return }
         tlog("download", "start: source \(Config.assetURL), mobile data \(Config.allowCellular ? "allowed" : "not allowed"), free \(DeviceInfo.freeDisk().map(DeviceInfo.mb) ?? "?")")
@@ -180,6 +184,8 @@ final class AssetDownloader: NSObject, URLSessionDataDelegate {
         }
         let phase = outcome
         DispatchQueue.main.async {
+            self.session?.finishTasksAndInvalidate()
+            self.session = nil
             self.runTask = nil
             self.progress.phase = phase
             self.progress.bytesPerSecond = 0

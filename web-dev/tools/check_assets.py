@@ -60,7 +60,19 @@ def main():
         fixed |= {m[0] for m in re.finditer(r"""/assets/[^"'`()\s$]+\.[a-z0-9]+(?=["'`)])""", text)}
         if "/rom/" in text:
             outside.add(os.path.basename(f))
-    gone = sorted(p for p in fixed if not os.path.isfile(os.path.join(A, p[8:])))
+    # Fixed addresses belonging exclusively to optional language layers (downloaded on demand by the iOS app)
+    # are checked only when that layer folder is present locally.
+    def has_fixed(p):
+        rel = p[8:]
+        if os.path.isfile(os.path.join(A, rel)):
+            return True
+        if rel == "rows.json":
+            return not os.path.isdir(os.path.join(A, "zh")) or os.path.isfile(os.path.join(A, "zh", rel))
+        head = rel.split("/", 1)[0]
+        if head in ("aniplex", "ja", "zh", "pt", "ru"):
+            return not os.path.isdir(os.path.join(A, head))
+        return False
+    gone = sorted(p for p in fixed if not has_fixed(p))
     if gone:
         missing["fixed addresses in the code"] = gone
     if outside:

@@ -4,7 +4,7 @@
 const KEY = "tsuki.welcomed";
 
 export function welcomeDue(query) {
-  if (query.has("script")) return false;   // a test going straight to a scene
+  if (query.has("script") || query.has("resume")) return false;   // a test going straight to a scene, or iOS resuming a save
   if (query.has("welcome")) return true;
   try { return !localStorage.getItem(KEY); } catch { return true; }
 }
@@ -14,10 +14,11 @@ export function markWelcomed() {
 }
 
 // A section: its name, its heading and its blocks: a string is a paragraph, ["h", text] a sub-heading, ["facts", [[number, what], ...]] a row of figures, "logo" the game's logo,
-// ["rows", [[name, what, font?], ...]] a list of names, each set in the font given if there is one, ["note", text] a short notice.
+// ["rows", [[name, what, font?], ...]] a list of names, each set in the font given if there is one, ["note", text] a short notice, ["media"] the red lines
+// where this browser can't play the game's sound or its movies, and only there (home.js mediaBlock, formats.js).
 export const SECTIONS = [
   { tab: "ABOUT", head: "Tsukihime remake in a browser", blocks: [
-    ["note", "For Chrome and Firefox. It does not work in Safari: the movies are AV1 video, which Safari plays only on Apple's newest hardware."],
+    ["media"],
     "logo",
     "This is the Tsukihime remake, Tsukihime -A piece of blue glass moon-, running in a web page. There is no emulator and no native code here: the game's engine was rewritten in JavaScript and WebGL2, and that new engine plays the game's own scripts, pictures, voices and music.",
     "It grew out of a Windows and Linux port made by recompiling the Nintendo Switch executable. That native build became the reference for this one. Whenever the browser version had to decide how something should look, sound or move, the answer was taken from the game.",
@@ -120,8 +121,14 @@ export const SECTIONS = [
   { tab: "CREDITS", head: "Credits", blocks: [
     ["h", "The game"],
     "The Tsukihime remake, Tsukihime -A piece of blue glass moon-, and all of its story, art, music and voices belong to TYPE-MOON, Aniplex and the other rights holders. This project is unofficial and non-commercial, and is not affiliated with or endorsed by them. Please support the official release.",
-    ["h", "English text"],
-    "The English script comes from the Tsukihimates fan translation patch.",
+    ["h", "Translations"],
+    "The English script comes from the Tsukihimates fan translation patch; the official English, chosen on LANGUAGE, is Aniplex's, from the game's global edition. 中文 is the Chinese fan translation 月姬REMAKE汉化补丁, by Letdo1945.",
+    ["link", "tsukihimates.com", "https://tsukihimates.com/"],
+    "PORTUGUÊS is the Brazilian Portuguese fan translation by Fate Café and HanabiWorks, with its own menus, story pictures, chapter titles and videos.",
+    ["link", "fatecafe.com", "https://fatecafe.com/visualnovels/tsukihime-remake"],
+    ["link", "hanabiworks.github.io/tsukihime", "https://hanabiworks.github.io/tsukihime/"],
+    "РУССКИЙ is the Russian fan translation by Living FLCL, with its own interface art, chapter titles and prologue. It is finished for Arcueid's route and for Ciel's to its first ending, so the rest of the story is in the Tsukihimates English.",
+    ["link", "livingflcl.evanotend.com", "https://livingflcl.evanotend.com/"],
     ["h", "Tools this was built on"],
     "The native port is based on the SuperMarioWonderRecomp recompilation framework by BelmanteGu. Ryujinx's shader translator was used offline. Ghidra was used for decompilation, FFmpeg, SVT-AV1 and Pillow for the conversions. Some menus are set in Inter, under the SIL Open Font License.",
     ["h", "How it was written"],
@@ -131,7 +138,7 @@ export const SECTIONS = [
 // How to play by touch: on a touch device, on the PLAY ONLINE tab (home.js).
 export const TOUCH_INTRO = [
   ["h", "Playing by touch"],
-  "Hold the device in landscape. Tap to go on. Swipe down on the picture for the controls (auto, skip, save, the menu), and up for the log. Keep a finger on the picture to fast forward, and tap with two fingers to hide the text. In the menus, tap what you want, drag a list to scroll it, and use the Back button at the bottom right to go back.",
+  "Hold the device sideways and tap to go on. Swipe down for the controls, up for the log. Hold a finger down to fast forward; tap with two fingers to hide the text. In menus, drag to scroll; the Back button is at the bottom right.",
 ];
 
 export function blockEl(b) {

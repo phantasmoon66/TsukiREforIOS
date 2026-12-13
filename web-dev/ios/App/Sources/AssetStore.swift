@@ -82,6 +82,7 @@ enum AssetStore {
         try? fm.removeItem(at: assetsDir)
         try? fm.removeItem(at: downloadsDir)
         try? fm.removeItem(at: stateURL)
+        LangPacks.shared.removeAll()
         tlog("assets", "removed the downloaded assets")
     }
 

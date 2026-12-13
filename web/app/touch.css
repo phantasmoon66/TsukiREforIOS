@@ -1,9 +1,10 @@
 /* touch.css - a phone or a tablet, played by touch in landscape (js/touch.js sets html.touch; nothing here applies without it).
    The measures are js/touch.js TOUCH's, in the stage's 1920 x 1080 pixels. */
 
-/* its paddings are the safe area's insets, read by touch.js to fit the stage beside a notch and above the home bar */
+/* its paddings are the safe area's insets, read by touch.js to fit the stage beside a notch and above the home bar. The browser gives them
+   in the screen's points: --unit is the page's pixels in one (touch.js fitPage; an iPhone's page is laid out in screen pixels). */
 #touch-safe { position: fixed; left: 0; top: 0; width: 0; height: 0; visibility: hidden; pointer-events: none;
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
+  padding: calc(env(safe-area-inset-top, 0px) * var(--unit, 1)) calc(env(safe-area-inset-right, 0px) * var(--unit, 1)) calc(env(safe-area-inset-bottom, 0px) * var(--unit, 1)) calc(env(safe-area-inset-left, 0px) * var(--unit, 1)); }
 #rotate, #touch-back, #touch-hint { display: none; }
 
 /* The page stands still: no pull to refresh, no double-tap or pinch zoom, no selection, no long-press sheet, no tap highlight.
@@ -11,11 +12,13 @@
 html.touch, html.touch body { position: fixed; inset: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 html.touch #stage, html.touch #stage * { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+html.touch #stage :focus { outline: none; }
 html.touch #stage { touch-action: none; }
 html.touch .slotlist, html.touch .logscroll { touch-action: pan-y; }
 /* No hint bar along the bottom on a touch device (the user's request, 2026-11-10): there are no keys to name, and Back has its button.
    The log, which ended at the bar, runs to the bottom. */
 html.touch .helpbar, html.touch .fc-help { display: none; }
+html.touch[data-input="pad"] .helpbar, html.touch[data-input="pad"] .fc-help { display: flex; }
 html.touch .logscroll { height: 1080px; }
 html.touch #stage img { -webkit-user-drag: none; }
 
@@ -31,7 +34,7 @@ html.touch.turn #stage { visibility: hidden; }
 .rt-ring { position: absolute; left: 356px; top: 226px; width: 112px; height: 112px; background: url("/assets/ui/DISP_PARTS_JA/mode_ring_1.webp") 0 0 / 100% 100% no-repeat; animation: spin 2s linear infinite; }
 
 /* ---- the Back button (native 0x4a410): over the windows, under the touch ring; touch.js slides it ------------------- */
-html.touch #touch-back { display: block; position: absolute; z-index: 40; padding: 0; border: 0; background-color: transparent; background-repeat: no-repeat; outline: none; visibility: hidden; transform: translateX(280px); }
+html.touch #touch-back { display: block; position: absolute; z-index: 40; padding: 0; border: 0; background-color: transparent; background-image: url("/assets/ui/DISP_PARTS_JA/back_btn.webp"); background-repeat: no-repeat; outline: none; visibility: hidden; transform: translateX(280px); }
 
 /* ---- the hint over a story's first screen: the caption's band (mode_help), the story's face -------------------------- */
 html.touch #touch-hint { position: absolute; left: 240px; top: 20px; width: 1440px; height: 64px; opacity: 0; pointer-events: none; z-index: 4; }
@@ -47,6 +50,7 @@ html.touch .modepanel.tp.on { transform: none; }
 .modepanel.tp .qbtn, .modepanel.hm .qbtn { transform: scale(1.5); transform-origin: 0 0; overflow: visible; }
 .modepanel.tp .qbtn::before { content: ""; position: absolute; left: -14px; right: -14px; top: -10px; bottom: -28px; }
 .modepanel.hm .qbtn::before { content: ""; position: absolute; left: -40px; right: -40px; top: -7px; bottom: -8px; }
+html.touch.upright .modepanel.hm .qbtn::before { left: -3px; right: -3px; }
 .qname { position: absolute; left: -14px; right: -14px; top: 65px; text-align: center; white-space: nowrap; text-transform: none; letter-spacing: .3px; pointer-events: none;
   font: 400 17px/22px var(--story-font); color: #e8f1fb; text-shadow: 0 1px 3px rgba(0, 0, 0, .85); }
 .qbtn.r0 .qname { color: rgba(232, 241, 251, .38); }
@@ -54,6 +58,12 @@ html.touch .modepanel.tp.on { transform: none; }
 /* ---- Yes / No and notices: the window at 1.5 about the stage's centre; the system's buttons take a press above and below */
 html.touch #sysui .dialog { transform: scale(1.5); transform-origin: 960px 540px; }
 html.touch #sysui .dialog:not(.story) .spbtn::before { content: ""; position: absolute; left: -4px; right: -4px; top: -22px; bottom: -22px; }
+/* A question over the opening page held upright (html.upright: the stage is 1080 wide and as tall as the window, not the game's 1920 x 1080):
+   the window's own 1920 x 1080 layout set in the stage's middle at 1.2, which the 1080 has room for (824 -> 989), and its backdrop
+   stretched over the stage's whole height. Without this the window lay off the right edge, its Yes out of reach. */
+html.touch.upright #sysui .dialog { inset: auto; left: 50%; top: 50%; width: 1920px; height: 1080px; margin: -540px 0 0 -960px; transform: scale(1.2); transform-origin: 960px 540px; }
+html.touch.upright #sysui .dialog > .sp:first-child { transform: scaleY(2.6); }
+html.touch.upright #sysui .dialog::before { content: ""; position: absolute; inset: -1600px 0; }   /* (and nothing under it can be tapped: the plates above the window) */
 
 /* ---- the title: the logo smaller and higher, the rows at twice their size under it (ui.js titleMenu) ------------------ */
 html.touch .tbox { position: absolute; inset: 0; pointer-events: none; }
@@ -62,6 +72,10 @@ html.touch .t-logo { transform-origin: 960px 72px; transform: translateY(-48px) 
 html.touch .t-rows { transform-origin: 960px 720px; transform: translateY(-222px) scale(2); }
 /* (the light is added over the page itself: the same change about the same point, from its own corner at (720, 552)) */
 html.touch .t-lumi { transform-origin: 240px -480px; transform: translateY(-48px) scale(.7); }
+/* (the Russian logo keeps the canvas with its lettering in the lower part only, rows 337-648 (style.css): at the scale above it stands half as
+   large as the others, so it is drawn at twice that, grown upward from where its foot stands (y 478), and the light with it) */
+html.touch[lang="ru"] .t-logo { transform-origin: 960px 720px; transform: translateY(-242px) scale(1.4); }
+html.touch[lang="ru"] .t-lumi { transform-origin: 240px 168px; transform: translateY(-242px) scale(1.4); }
 /* (the maker's line to the bottom left: the rows now stand where it was, and the title's movie has its own mark at the right) */
 html.touch .t-copy { transform: translate(-790px, 10px); }
 
@@ -92,16 +106,40 @@ html.touch .gl-track { font-size: 40px; letter-spacing: 2px; overflow: hidden; }
 html.touch .gl-control, html.touch .gl-control-flash { transform: scale(1.25); transform-origin: 0 0; }
 html.touch .gl-slider::before { content: ""; position: absolute; left: 0; right: 0; top: -26px; bottom: -26px; }
 
-/* ---- the opening page (home.js): its four plates in one row at 1.5, the reading column under them, larger letters ------- */
-html.touch .modepanel.hm { height: 150px; transform: translateY(-158px); }
+/* ---- the opening page (home.js): its five plates at 1.5, three over two, the reading column under them, larger letters ------- */
+html.touch .modepanel.hm { height: 266px; transform: translateY(-274px); }
 html.touch .modepanel.hm.on { transform: none; }
-html.touch .hm-scroll { top: 150px; height: 930px; }
-html.touch .hm-bar { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 993px; transform: scaleY(.94); }
+html.touch .hm-scroll { top: 266px; height: 814px; }
+/* (the Russian logo, the lower part of its canvas (style.css), at twice its size: about as tall as the others' whole one) */
+html.touch[lang="ru"] .wl-logo { width: 672px; height: 374px; background-size: 672px 778px; }
+html.touch .hm-bar { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 993px; transform: scaleY(.81); }
 html.touch .hm-bar > .scrollstrip { pointer-events: auto; }
+/* ... with the plates in one row (the apps' five, home.js hm-row1, TOUCH.homeRow): the strip one row high, the column and its scroll bar from there */
+html.touch:not(.upright) .hm-row1 .modepanel.hm { height: 150px; transform: translateY(-158px); }
+html.touch:not(.upright) .hm-row1 .modepanel.hm.on { transform: none; }
+html.touch:not(.upright) .hm-row1 .hm-scroll { top: 150px; height: 930px; }
+html.touch:not(.upright) .hm-row1 .hm-bar { transform: scaleY(.94); }
 html.touch .hm-link { font-size: 44px; line-height: 56px; }
 html.touch .hm-press { width: 708px; height: 132px; }
+/* Export and Import on SAVE DATA (home.js savesBlock): the plates at a finger's size, as the strip's are (1.5), and the line under them larger */
+html.touch .hm-save-row .qbtn { transform: scale(1.5); transform-origin: 50% 0; margin: 0 55px 31px; overflow: visible; }
+html.touch .hm-save-row .qbtn.wide { margin: 0 75px 31px; }   /* (the wider plate: half of what the 1.5 adds, each side) */
+html.touch .wl-text .hm-save-status { font-size: 34px; line-height: 46px; }
+html.touch .wl-text .hm-update-version { font-size: 30px; line-height: 42px; }
+/* LANGUAGE (home.js langBlock): its lines under the plates at the size of the page's other notices, and its short list of what each language is a
+   little larger than the other tabs' lists (the user, 2026-11-16: "some fonts on language tab are too small for phone") */
+html.touch .wl-text .hm-lang-note { font-size: 34px; line-height: 46px; }
+html.touch .wl-text .hm-lang-rows .wl-what { font-size: 34px; line-height: 46px; }
+html.touch .wl-text .hm-lang-rows .wl-name { font-size: 42px; line-height: 50px; }
+/* ... and its plates (ENGLISH, 日本語, 中文, PORTUGUÊS; TSUKIHIMATES, ANIPLEX) at the size SAVE DATA's are by touch; held upright a little smaller,
+   two to a row of the narrower column (four in one row ran off both sides of it) */
+html.touch .hm-lang-row .qbtn { transform: scale(1.5); transform-origin: 50% 0; margin: 0 55px 31px; overflow: visible; }
+/* (held level, five plates and more, since РУССКИЙ: three to a row; five in one row ran off both sides of the column) */
+html.touch:not(.upright) .hm-lang-row:has(.qbtn:nth-child(5)) { flex-wrap: wrap; max-width: 1100px; margin: 0 auto; }
+html.touch.upright .hm-lang-row { gap: 14px; flex-wrap: wrap; max-width: 620px; margin: 0 auto; }
+html.touch.upright .hm-lang-row .qbtn { transform: scale(1.35); margin: 0 39px 22px; }
 /* held upright (touch.js place: html.upright, the stage 1080 wide and as tall as the window): the title's picture covering it, Config's
-   panel down its length 40 from the sides, the panel's strip with its rounded ends kept over two rows of two plates, the column
+   panel down its length 40 from the sides, the panel's strip with its rounded ends kept over the same two rows of plates, the column
    scrolled by the finger, its letters larger */
 html.touch.upright .hm-land, html.touch.upright .hm-page .menubg, html.touch.upright .hm-bar, html.touch.upright .modepanel.hm .tp-a, html.touch.upright .modepanel.hm .tp-b { display: none; }
 html.touch.upright .hm-tall { display: block; }
@@ -120,7 +158,12 @@ html.touch.upright .hm-text .wl-rows { grid-template-columns: 1fr; gap: 0; }
 html.touch.upright .hm-text .wl-name { margin-top: 18px; }
 html.touch.upright .hm-text .wl-facts { grid-template-columns: repeat(2, 1fr); }
 html.touch.upright .hm-text .wl-facts.hm-three { grid-template-columns: repeat(3, 1fr); }
+html.touch.upright .hm-text .hm-data .wl-facts { grid-template-columns: repeat(2, 1fr); }   /* (what the browser holds: two figures a row) */
+html.touch .wl-text .hm-data-file { font-size: 32px; line-height: 44px; }
 html.touch.upright .hm-text .wl-what { font-size: 34px; line-height: 46px; }
+html.touch.upright .wl-text .hm-save-status { font-size: 40px; line-height: 54px; }
+html.touch.upright .wl-text .hm-update-version { font-size: 34px; line-height: 46px; }
+html.touch.upright .wl-text .hm-lang-note, html.touch.upright .hm-text .hm-lang-rows .wl-what { font-size: 40px; line-height: 54px; }
 html.touch .wl-text { padding: 30px 110px 150px; font-size: 40px; line-height: 60px; }
 html.touch .wl-text p { margin-bottom: 30px; }
 html.touch .wl-text h2 { font-size: 64px; line-height: 78px; }

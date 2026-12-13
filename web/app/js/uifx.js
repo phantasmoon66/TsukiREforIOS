@@ -176,11 +176,17 @@ export function drawTitleParticles(ctx, atlas, dustColours, dust, shards, dt, al
 
 // The colour of each dust texel in logoparticle_all.
 export function dustColours(img) {
+  if (!img || !img.naturalWidth || !img.naturalHeight) return null;
   const c = document.createElement("canvas");
   c.width = img.naturalWidth; c.height = img.naturalHeight;
   const x = c.getContext("2d");
-  x.drawImage(img, 0, 0);
-  return DUST_CELLS.map(([sx, sy]) => { const d = x.getImageData(sx, sy, 1, 1).data; return [d[0], d[1], d[2]]; });
+  if (!x) return null;
+  try {
+    x.drawImage(img, 0, 0);
+    return DUST_CELLS.map(([sx, sy]) => { const d = x.getImageData(sx, sy, 1, 1).data; return [d[0], d[1], d[2]]; });
+  } catch {
+    return null;
+  }
 }
 
 // ---- system menu sparkles (native 0x4c190 spawns, 0x4bd10 draws) --------------------------------------------------------

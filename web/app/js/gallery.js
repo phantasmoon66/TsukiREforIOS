@@ -6,9 +6,11 @@ import { LAYOUT as END, endingList } from "./endings.js";
 import { ButtonState, EASE, GALLERY_OPEN, MenuBgFade, Tween, fadeIn, fadeOut, wheelPixels } from "./uifx.js";
 import { cgLists, musicUnlocked } from "./unlocks.js";
 import { TOUCH, pinch } from "./touch.js";
+import { readSticks } from "./gamepad.js";
+import { asset } from "./lang.js";
 
 const P = "GALLERY_PARTS_JA";
-const url = (pack, name) => `/assets/ui/${pack}/${name}.webp`;
+const url = (pack, name) => asset(`/assets/ui/${pack}/${name}.webp`);
 const ITEMS = ["cg", "music", "flowchart", "movie", "ending", "title"];
 const TITLES = { cg: "cg_title", music: "music_title", movie: "movie_title", ending: "ending_title" };
 // Native 0xAF78: a 6-column grid at x 392 + 240c, y 109 + 139r; thumbnails are atlas cells (154 x 87) at 1.5x.
@@ -274,6 +276,7 @@ export class Jukebox {
     this.offset = 0;
     this.fade = null;
     this.track = null;
+    audio.player = this;   // (Audio.renew moves this one's track to a new context)
   }
   get volume() { return session.volume; }
   get repeat() { return session.repeat; }
@@ -283,6 +286,7 @@ export class Jukebox {
     this.audio.start();
     const ctx = this.audio.ctx;
     if (!ctx) return null;
+    this.audio.player = this;   // (again after close)
     if (!this.gain) { this.gain = ctx.createGain(); this.gain.connect(this.audio.master); }
     if (!this.fade) this.gain.gain.value = this.gainAt(this.level());
     return ctx;
@@ -315,9 +319,9 @@ export class Jukebox {
     this.src = s; this.startedAt = ctx.currentTime - offset; this.state = "playing";
     s.onended = () => { if (this.src === s) this.finish(); };
   }
-  position() {
+  position(now = this.audio.ctx.currentTime) {
     if (this.state !== "playing" || !this.src) return this.offset;
-    let t = this.audio.ctx.currentTime - this.startedAt;
+    let t = now - this.startedAt;
     if (this.src.loop) { const [a, b] = this.loopPoints(); if (t > b) t = a + (t - a) % (b - a); }
     return t;
   }
@@ -346,9 +350,12 @@ export class Jukebox {
   pause() { if (this.state === "playing") { this.offset = this.position(); this.release(); this.state = "paused"; } }
   resume() { if (this.state === "paused" && this.buf) this.start(this.offset); }
   toggle() { if (this.state === "playing") this.pause(); else this.resume(); }
-  // The end of a track, or Stop (0x1dc40): the panel clears.
+  // The end of a track, or Stop (0x1dc40): the panel clears. The track's samples are not kept here from then on: a stopped player
+  // held its last track (up to 113 MiB decoded, MOON01_BGM33) for as long as the page lived, outside the sounds' budget, through the
+  // story played after a visit to the gallery. The sound cache (audio.buffer) still has them, counted and let go as the budget says,
+  // and play asks it again.
   finish() {
-    this.token = null; this.release(); this.state = "stopped"; this.offset = 0;
+    this.token = null; this.release(); this.state = "stopped"; this.offset = 0; this.buf = null;
     if (this.fade && this.gain) { this.gain.gain.cancelScheduledValues(0); this.gain.gain.value = this.gainAt(this.level()); }
     this.fade = null;
     if (this.onEnd) this.onEnd();
@@ -362,7 +369,33 @@ export class Jukebox {
     session.volume = Math.max(0, Math.min(1, v));
     if (this.gain && !this.fade && (this.state === "playing" || this.state === "paused")) this.gain.gain.value = this.gainAt(this.level());
   }
-  release() { if (this.src) { const s = this.src; this.src = null; try { s.stop(); } catch { /* ended */ } } }
+  // The source stopped, out of the graph and without its samples: WebKit keeps a stopped source's decoded sound for as long as the
+  // source is connected, and in a context that is not running a stop is not carried out at all (audio.js letGo).
+  release() {
+    if (!this.src) return;
+    const s = this.src;
+    this.src = null;
+    try { s.stop(); } catch { /* ended */ }
+    try { s.disconnect(); } catch { /* not connected */ }
+    try { s.buffer = null; } catch { /* a browser that will not have it unset */ }
+  }
+  // The Music Player left (the section closed, the gallery with it): the track stops as Stop does, and the player's gain leaves the
+  // graph and the sound system lets go of the player. Opened again, ready makes both again.
+  close() {
+    this.stop();
+    if (this.gain) { try { this.gain.disconnect(); } catch { /* not connected */ } this.gain = null; }
+    if (this.audio.player === this) this.audio.player = null;
+  }
+  // The sound made again in a new context (Audio.renew, at the old context's time was): a track playing goes on there from
+  // where it was, one fading out ends now; the gain is made again in the new context when next needed (ready).
+  moved(was) {
+    const t = this.state === "playing" && this.src ? this.position(was) : null;
+    if (this.src) this.src.onended = null;
+    this.release();
+    this.gain = null;
+    if (this.fade) { this.finish(); return; }
+    if (t !== null && this.buf) this.start(t);
+  }
 }
 
 // The picture change's wipe (0xca54 / 0xcd58): the screen as it was, captured (0xa4610(1)), is drawn over the new
@@ -607,7 +640,7 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
   // (0x8e1c0, 0x9c870(100)); not for the flowchart or the title.
   function closeSection(another, id = section) {
     if (view?.close) view.close();
-    if (id === "music") { jukebox.stop(); if (another) env.titleMusic?.(); }
+    if (id === "music") { jukebox.close(); if (another) env.titleMusic?.(); }
   }
 
   // fadeSection: a section chosen in the column; the first comes in with the column.
@@ -879,6 +912,7 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
     const held = new Set();
     const onKeyUp = (e) => held.delete(e.key);
     window.addEventListener("keyup", onKeyUp);
+    ui.analogViewer = true;
     // fit: the starting scale; min / max: the zoom range (native +0x40 / +0x44); cx, cy: the centre on screen.
     const placeView = () => {
       if (!view) return;
@@ -922,7 +956,7 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
         if (then) then();
       };
       img.onerror = () => { if (shown === p && then) then(); };
-      img.src = `/assets/img/${v.image}.avif`;
+      img.src = asset(`/assets/img/${v.image}.avif`);
     };
     // The picture as it is now, for the wipe: the backdrop and the picture as placed. The hint band is not in it: it lies
     // over the wipe and stands still through a change (the game's capture, 0xa4610, took the band too, and its new band
@@ -1044,6 +1078,11 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
           if (hold > CHANGE_HOLD + 0.5 && loaded && wipe.ready) { phase = "wipe"; if (guide.phase === "hold") guide.hold = 2; else if (guide.phase !== "in") guide.show(); run = Math.min(dt, hold - CHANGE_HOLD); }
         } else if (phase === "wipe") run = dt;
         if (run && wipe.step(run)) { wipe.remove(); wipe = null; phase = "idle"; }
+        if (phase === "idle" && view) {
+          const { lx, ly, ry } = readSticks(globalThis.navigator?.getGamepads?.() || []);
+          if (ry) zoomTo(view.scale * (1 - ry * 0.008 * dt));
+          if (lx || ly) { view.cx -= lx * 14 * dt; view.cy -= ly * 14 * dt; placeView(); }
+        }
         guide.step(dt);
         band.style.opacity = String(guide.alpha);
         band.style.transform = `translateY(${guide.offset}px)`;
@@ -1052,6 +1091,7 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
           if (tw.done && phase === "open") phase = "idle";
           if (tw.done && phase === "close") {
             window.removeEventListener("keyup", onKeyUp);
+            ui.analogViewer = false;
             box.remove(); overlay = null;
           }
         }
@@ -1435,18 +1475,15 @@ export function openGallery(ui, vm, env, start = session.section || "cg", opts =
       const it = items[sel];
       it.face.style.backgroundPositionX = `${-2 * it.w}px`;
       const keys = ui.keyFn, backFn = ui.backFn;
-      let box = null;
       const done = (play) => {
-        if (box) box.remove();
         overlay = null;
         ui.keyFn = keys; ui.backFn = backFn; ui.items = []; ui.horizontal = false;
         if (play) replayOut(() => env.playEpisode(entry)); else select(sel);
       };
-      overlay = { close: () => done(false), key: () => false };
+      overlay = { close: () => { ui.cancelSystemWindows?.(); done(false); return true; }, key: () => false };
       ui.keyFn = null;
       // the entry's dialog (table 0x3374ec), starting on No (0xea4c: 0x49710(n, 1))
       ui.dialog(entry.prompt, () => done(true), () => done(false), { startNo: true });
-      box = [...page.querySelectorAll(".dialog")].at(-1);
     }
     select(0);
     return {

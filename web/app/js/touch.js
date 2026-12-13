@@ -13,10 +13,15 @@ export const TOUCH = {
   // touch-first: the first pointer is coarse and cannot hover. A laptop with a touch screen has a fine first pointer, a
   // narrow desktop window has a mouse, a tablet with a mouse attached reports that mouse: none of them match.
   query: "(hover: none) and (pointer: coarse)",
-  // The story's gestures, in CSS pixels (what a finger travels, whatever the stage's scale) and milliseconds: a tap may
+  // The story's gestures, in the screen's points (what a finger travels, whatever the stage's scale: CSS pixels, but on an iPhone, where a
+  // point is several of them, fitPage) and milliseconds: a tap may
   // wander `slop`; past `swipe` the press is a swipe; held still for `hold` it fast forwards; a second finger within
   // `two` of the first makes a two-finger tap. `after`: how long a click that follows a gesture is passed over.
   slop: 14, swipe: 44, hold: 420, two: 350, after: 400,
+  // A tap on the story or the control panel that the browser made no click of within `owed` ms is clicked by the page: Chrome and the
+  // Android WebView drop a tap that comes soon after a swipe (about 200 ms after it on a OnePlus, 2026-11-23: down and up arrive, no
+  // click), so a quick tap on the panel's button right after swiping the panel down did nothing. A browser's click comes within a few ms.
+  owed: 150,
   // A tap in the top strip of the story's picture brings the panel down, as the mouse at the top does (stage pixels).
   topZone: 86,
   // The control panel (ui.js buildPanel): the game's panel plates, uncut (220 x 62), drawn at `scale` in `cols` columns
@@ -49,12 +54,17 @@ export const TOUCH = {
   // The names under the control panel's plates, by the quick bar's ids.
   names: { prevScene: "Previous scene", rewind: "Previous message", auto: "Auto mode", skip: "Skip read text", nextScene: "Next scene", quickSave: "Quick save",
     quickLoad: "Quick load", voice: "Replay voice", log: "Log", hide: "Hide text", save: "Save", load: "Load", config: "Config", fullscreen: "Full screen", menu: "System menu" },
-  // The opening page's four plates (home.js): the panel's, at its size, in one row `pitch` apart, centred; the reading
+  // The opening page's six plates (home.js): the panel's, at its size, three in a first row (ABOUT, DOWNLOAD, SAVE DATA) and three in a second
+  // (LANGUAGE, EXTRAS, PLAY ONLINE; two rows: the user, 2026-11-12), `pitch` apart, rows `rowPitch` apart, each row centred on the stage `w` wide. The reading
   // column starts under the strip, `height` high.
-  home: { pitch: 465, y: 28, height: 150 },
-  // ... and held upright (the stage `w` wide and as tall as the window, touch.place): the plates in `cols` columns, rows
-  // `rowPitch` apart, in a strip `height` high; the reading column `inset` from the sides.
-  homeUpright: { w: 1080, cols: 2, rowPitch: 116, height: 262, inset: 40 },
+  home: { w: 1920, cols: 3, pitch: 465, y: 28, rowPitch: 116, height: 266 },
+  // ... and where there are few enough for one row, the Android and desktop apps' five (home.js tabsFor; the user, 2026-11-13: "put all 4 tabs
+  // at the top in a row theres space there", and 2026-12-01 with EXTRAS: "5 will fit fine in a row"): one row of them, as far apart as the
+  // control panel's five (bar.pitch), in a strip that much lower, and the reading column longer.
+  homeRow: { w: 1920, cols: 5, pitch: 372, y: 28, rowPitch: 116, height: 150 },
+  // ... and held upright (the stage `w` wide and as tall as the window, touch.place): the same two rows, closer together, in a strip
+  // `height` high; the reading column `inset` from the sides.
+  homeUpright: { w: 1080, cols: 3, pitch: 340, y: 28, rowPitch: 116, height: 262, inset: 40 },
   // The hint over a story's first screen: stays this many frames; kept in the browser once the panel has been pulled down.
   hint: { frames: 420, rate: 0.05, key: "tsuki.touch.hint" },
 };
@@ -77,7 +87,7 @@ export const TOUCH_CONTROLS = [
   ["Scroll a list", "Drag"],
   ["A choice", "Tap it to light it, tap again to take it"],
   ["CG viewer", "Tap or swipe: picture, pinch: zoom, drag: move"],
-  ["Flowchart", "Tap a scene to see it, tap again to open it"],
+  ["Flowchart", "Tap a scene to see it, tap again to open it, pinch: zoom"],
 ];
 
 // Whether this device is played by touch: /?touch=1 or /?touch=0 decides it outright (for testing, and for a device the
@@ -89,11 +99,40 @@ export function touchFirst(win = globalThis) {
   try { return !!win.matchMedia?.(TOUCH.query)?.matches; } catch { return false; }
 }
 
+// An iPhone or an iPad, in any of its browsers (all of them are WebKit there). An iPad may call itself a Mac: a Mac has no touch points.
+export function appleTouch(win = globalThis) {
+  const n = win.navigator;
+  if (!n) return false;
+  return /iPhone|iPad|iPod/.test(n.userAgent || "") || (n.vendor === "Apple Computer, Inc." && n.maxTouchPoints > 1);
+}
+
+// The page's own scale on an iPhone or an iPad. WebKit draws each layer of a page at its laid-out size times the screen's density, however
+// small a transform shows it: the 1920 x 1080 stage, shown at about a third on a phone, had every layer drawn in nine times the pixels it was
+// shown in (iOS 18.5, an iPhone 16 Pro Max: 580 MB of drawing surfaces with Save open, 185 in the story), and a page that takes that much on
+// top of its pictures is ended and reloaded (issue 8: Save, Load and the flowchart on an iPhone). So there the page is laid out one CSS pixel
+// to a screen pixel (the viewport's scale 1 / devicePixelRatio): the stage's own scale comes to about 1 and a layer is drawn at the size it
+// is shown (Save: 168 MB, the story 125). Returns the CSS pixels in one of the screen's points, 1 where nothing was changed: what a finger
+// travels and the safe area's insets, which the browser goes on giving in points, are multiplied by it. Chrome draws a layer at the size
+// it is shown, so an Android device is left as it was.
+export function fitPage(win, doc) {
+  const dpr = win.devicePixelRatio || 1;
+  if (!appleTouch(win) || !(dpr > 1)) return 1;
+  const meta = doc.querySelector?.('meta[name="viewport"]');
+  if (!meta) return 1;
+  const s = 1 / dpr;
+  meta.setAttribute("content", `width=device-width,initial-scale=${s},minimum-scale=${s},maximum-scale=${s},user-scalable=no,viewport-fit=cover`);
+  return dpr;
+}
+
 // The 1920 x 1080 stage in a w x h window with the safe area's insets: as large as fits inside the insets, and centred in
 // the window itself where that keeps it inside them (a notch at one end of a wide phone does not push the picture aside).
+// The inset under it is the home bar's, and that one does not make the picture smaller: on a wide phone the picture runs
+// to the bottom and the bar lies over its edge, as over a film; a window with room to spare still keeps it above the bar.
+// (Chrome on an iPhone keeps the bar's strip out of the page and still gives the inset: making room for both left 42 points
+// of black under the picture, GitHub issue 8.)
 export function stageFit(w, h, inset = {}) {
   const { top = 0, right = 0, bottom = 0, left = 0 } = inset;
-  const aw = Math.max(1, w - left - right), ah = Math.max(1, h - top - bottom);
+  const aw = Math.max(1, w - left - right), ah = Math.max(1, h - top);
   const k = Math.min(aw / 1920, ah / 1080), sw = 1920 * k, sh = 1080 * k;
   const centre = (size, used, lo, hi) => Math.max(lo, Math.min((size - used) / 2, size - hi - used));
   return { k, x: centre(w, sw, left, right), y: centre(h, sh, top, bottom) };
@@ -192,12 +231,13 @@ export class FrameGate {
 }
 
 const ART = "/assets/ui";
-const NONE = { on: false, held: false, bind() {}, place() {}, storyClick: () => false, learned() {} };
+const NONE = { on: false, unit: 1, held: false, bind() {}, place() {}, storyClick: () => false, learned() {} };
 
 // Everything a touch device needs outside the screens themselves. Called first thing by main.js, before any other
 // listener is added, so that this one's come first: the rotate screen can keep every event from the game, and a click
 // that belongs to a gesture can be taken before anything acts on it. Returns the object main.js and ui.js ask:
 //   on           touch-first
+//   unit         the CSS pixels in one of the screen's points (fitPage)
 //   held         the rotate screen is up
 //   place(stage) fits the stage (main.js fitStage)
 //   bind(o)      the game's parts, once they exist: { ui, vm, audio, act: { fast(down), log(), hide(), choosing(), movie(), refit() } }
@@ -206,7 +246,9 @@ export function installTouch({ win = window, doc = document } = {}) {
   if (!touchFirst(win)) return NONE;
   const root = doc.documentElement, T = TOUCH;
   root.classList.add("touch");
-  const touch = { on: true, held: false, ui: null, vm: null, audio: null, act: null };
+  const unit = fitPage(win, doc);
+  if (unit !== 1) root.style.setProperty?.("--unit", String(unit));   // touch.css: the safe area's insets, in the page's pixels
+  const touch = { on: true, unit, held: false, ui: null, vm: null, audio: null, act: null };
   // the art only a touch device draws, read now: the rotate screen has it the moment the device is turned
   for (const a of ["DISP_PARTS_JA/back_btn", "DISP_PARTS_JA/voice_icon", "DISP_PARTS_JA/menuBG01_upscale", "DISP_PARTS_JA/mode_ring_1", "DIALOG_PARTS_JA/dialog_win", "TITLE_PARTS_JA/title_titlelog"]) {
     if (win.Image) new win.Image().src = `${ART}/${a}.webp`;
@@ -272,6 +314,7 @@ export function installTouch({ win = window, doc = document } = {}) {
         if (vm.autoUntil) { autoLeft = Math.max(0, vm.autoUntil - (vm.autoNow ? vm.autoNow() : now())); if (vm.cancelAuto) vm.cancelAuto(); else { win.clearTimeout(vm.autoTimer); vm.autoUntil = 0; } }
       }
     } else {
+      touch.resumed?.();   // main.js: the time under the rotate screen is no stall to catch up on
       if (vm) { vm.holdClocks("rotate", false); if (autoLeft !== null) vm.armAuto(autoLeft); }
       autoLeft = null;
       if (audio?.ctx && !doc.hidden) audio.ctx.resume();
@@ -327,14 +370,15 @@ export function installTouch({ win = window, doc = document } = {}) {
   for (const type of ["gesturestart", "gesturechange", "gestureend"]) win.addEventListener(type, (e) => e.preventDefault(), { capture: true, passive: false });
 
   // ---- the story's gestures ----------------------------------------------------------------------------------------
-  const gesture = new StoryTouch();
-  let holdTimer = null, fastOn = false, skipClick = 0, panelWas = false, plain = true;
+  const gesture = new StoryTouch(unit === 1 ? T : { ...T, slop: T.slop * unit, swipe: T.swipe * unit });   // (a finger's travel is the same on the glass)
+  // skipAt: where the finger of a one-finger gesture lifted, which is where a click of its own would land (null: anywhere)
+  let holdTimer = null, fastOn = false, skipClick = 0, skipAt = null, several = false, panelWas = false, plain = true;
   const story = () => !!touch.vm?.running && !touch.ui.open && !touch.act.movie();
   const passClick = () => { skipClick = Infinity; };
   function endGesture() {
     win.clearTimeout(holdTimer);
     if (gesture.cancel() === "hold-end" || fastOn) { fastOn = false; touch.act?.fast(false); }
-    if (skipClick === Infinity) skipClick = now() + T.after;
+    if (skipClick === Infinity) { skipClick = now() + T.after; skipAt = null; }
   }
   const swipe = (dir) => {
     const { ui, act } = touch;
@@ -345,10 +389,14 @@ export function installTouch({ win = window, doc = document } = {}) {
   };
   win.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "touch" || !touch.ui) return;
+    // A new touch: a click the last gesture may still make has come by now, so the next click is this touch's own, wherever it lands (a quick
+    // tap on the panel's button under the finger that had just swiped it down was passed over, 2026-11-23).
+    if (e.isPrimary && !gesture.busy) { skipClick = 0; skipAt = null; }
     const t = e.target, free = !t.closest?.("#ui, #sysui, #touch-back");
     if (!free || !touch.vm.running || touch.ui.open || touch.act.movie()) { if (gesture.busy) endGesture(); return; }
     if (e.isPrimary && gesture.busy) endGesture();   // (a finger whose lift never arrived does not hold the next press up)
     const fresh = !gesture.busy;
+    several = !fresh;
     gesture.down(e.pointerId, e.clientX, e.clientY, e.timeStamp);
     if (!fresh) { win.clearTimeout(holdTimer); if (gesture.state !== "hold") passClick(); return; }
     // a finger held on the picture itself fast forwards: not on the panel, nor over a choice
@@ -373,14 +421,43 @@ export function installTouch({ win = window, doc = document } = {}) {
     if (!gesture.busy) win.clearTimeout(holdTimer);
     if (res === "hold-end") { fastOn = false; touch.act.fast(false); }
     else if (res === "two" && plain && story()) { passClick(); touch.act.hide(); }
-    if (!gesture.busy && skipClick === Infinity) skipClick = now() + T.after;
+    else if (res === "tap" && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) owe(e.target, e.clientX, e.clientY);
+    if (!gesture.busy && skipClick === Infinity) {
+      skipClick = now() + T.after;
+      skipAt = several || e.type === "pointercancel" || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY) ? null : [e.clientX, e.clientY];
+    }
   };
   win.addEventListener("pointerup", lift, true);
   win.addEventListener("pointercancel", lift, true);
+  // A tap's click, owed until the browser makes it (TOUCH.owed): the page makes it where the browser did not, at the tap's place, and a
+  // click of the browser's coming after all from the same touch is passed over, as a gesture's own.
+  // (Not on an iPhone or an iPad: the dropped tap was measured in Chrome and the Android WebView only, and WebKit's click was not timed.)
+  let owed = null;
+  const owing = !appleTouch(win);
+  function owe(target, x, y) {
+    if (!owing) return;
+    if (owed) win.clearTimeout(owed.timer);
+    owed = { target, x, y, timer: win.setTimeout(() => {
+      const o = owed;
+      owed = null;
+      if (!o?.target?.dispatchEvent || o.target.isConnected === false || !win.MouseEvent) return;
+      o.target.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true, composed: true, view: win, detail: 1, clientX: o.x, clientY: o.y }));
+      skipClick = now() + T.after;
+      skipAt = [o.x, o.y];
+    }, T.owed) };
+  }
   // The click a tap makes. One that follows a swipe, a hold or two fingers is passed over; the panel's state as the
   // click began is kept for storyClick, since every click sends the panel up before the story sees it (main.js).
+  // The gesture's own click lands where its finger lifted. One that lands elsewhere in that time is a new tap, a button of the panel
+  // the swipe has just brought down say, and goes through: a swipe makes no click of its own, and its wait took the tap instead.
+  // So does any click after a new touch has begun (pointerdown, above): a gesture's own click comes before the next touch.
   win.addEventListener("click", (e) => {
-    if (now() < skipClick) { skipClick = 0; e.stopImmediatePropagation(); e.preventDefault(); return; }
+    if (owed) { win.clearTimeout(owed.timer); owed = null; }   // the browser made the tap's click
+    if (now() < skipClick) {
+      skipClick = 0;
+      const elsewhere = !!skipAt && Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && Math.hypot(e.clientX - skipAt[0], e.clientY - skipAt[1]) > 2 * T.slop * unit;
+      if (!elsewhere) { e.stopImmediatePropagation(); e.preventDefault(); return; }
+    }
     panelWas = !!touch.ui?.panelOpen;   // (the full screen is asked for by main.js, at every click, as on a desktop)
   }, true);
   // A touch gives the page its activation as it ends, not as it starts: sound is started there too.
@@ -416,7 +493,8 @@ export function installTouch({ win = window, doc = document } = {}) {
     const B = T.back, back = doc.createElement("button");
     back.id = "touch-back";
     back.setAttribute("aria-label", "Back");
-    back.style.cssText = `left:${B.x}px;top:${B.y}px;width:${B.w}px;height:${B.h}px;background-image:url("${ART}/DISP_PARTS_JA/back_btn.webp");`;
+    // (its picture is named in touch.css, not here: a language's own plate takes its place there, lang.js localizeStyles)
+    back.style.cssText = `left:${B.x}px;top:${B.y}px;width:${B.w}px;height:${B.h}px;`;
     const cell = (i) => { back.style.backgroundPosition = `${-B.cells[i][0]}px ${-B.cells[i][1]}px`; };
     cell(0);
     back.addEventListener("pointerdown", () => cell(1));

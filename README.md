@@ -124,7 +124,7 @@ GitHub Actions builds the app, with no Mac and no signing. A push to the `ios` b
 
 The tests need Node.js and no packages: `node --test web-dev/tests/*.test.mjs`. The asset check: `python3 web-dev/ios/ci/check_assets_repo.py`.
 
-`web/app` is upstream's engine with two small additions for the app: its address in `home.js`, so that it opens on the game, and `?resume` in `main.js`, which goes straight to the newest save. It is otherwise unchanged, so it still carries the website's opening page, which the app never shows.
+`web/app` is upstream's engine with small iOS integrations: `tsukihime.ios` / `iosHost` in `apphost.js` (opening the 5-tab app home screen with Switch `savedata000` Export/Import, 100% / Ciel-route starter saves, and on-demand language packs via `LangPacks.swift`), language-only `update.js` mode (so iOS app updates stay via IPA sideloading), and `?resume` in `main.js` / `home.js`, which goes straight to the newest save after iOS reloads the page.
 
 What is not here is upstream's, at [waifwu/TsukiREbuild](https://github.com/waifwu/TsukiREbuild): the website, the Android app and the Windows, macOS and Linux app, the tools that convert a game dump into `web/assets`, the parity audit and the research behind the port. The tests' comments that name `web-dev/audit` mean the one there.
 

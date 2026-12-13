@@ -3,7 +3,7 @@ import WebKit
 
 /// The game: web/app in a full-screen WKWebView at app://tsukihime.ios/, as upstream's MainActivity.java is for Android.
 /// The same class shows the compat probe (mode .probe), which is a page of this app served the same way.
-final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIDocumentPickerDelegate {
     enum Mode { case game, probe }
 
     private let mode: Mode
@@ -13,6 +13,7 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
     private var terminations: [Date] = []
     private var reloadWhenActive = false
     private var pageLoads = 0
+    private var pendingSaveExport: (call: Int, dir: URL, name: String)?
 
     init(mode: Mode) {
         self.mode = mode
@@ -22,7 +23,10 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
     required init?(coder: NSCoder) { fatalError("no storyboard") }
 
     deinit {
+        snapshotTimer?.invalidate()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
+        if let exp = pendingSaveExport { try? FileManager.default.removeItem(at: exp.dir) }
+        LangPacks.shared.cancel()
     }
 
     // Landscape, nothing of the system on screen, and its edge swipes asked to wait for a second swipe: the game has
@@ -72,7 +76,7 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
     private func tellSafeArea() {
         guard isViewLoaded, webView != nil else { return }
         let i = view.safeAreaInsets
-        webView.evaluateJavaScript("window.__tsukiBridge && __tsukiBridge.setSafeArea(\(i.top), \(i.right), \(i.bottom), \(i.left))", completionHandler: nil)
+        webView.evaluateJavaScript("window.__tsukiBridge ? __tsukiBridge.setSafeArea(\(i.top), \(i.right), \(i.bottom), \(i.left)) : null", completionHandler: nil)
     }
 
     // MARK: - Tests of what cannot be asked for from outside
@@ -101,8 +105,8 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
             NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: UIApplication.shared)
         }
         after("TsukiTestEndPageAt") { [weak self] in self?.endPageProcess() }
-        if let script = Config.string("TsukiTestEndPageInScript") { endPage(inScript: script, giveUpAt: Date().addingTimeInterval(95)) }
-        if let script = Config.string("TsukiTestLoseContextInScript") { endPage(inScript: script, giveUpAt: Date().addingTimeInterval(95), loseContext: true) }
+        if let script = Config.string("TsukiTestEndPageInScript") { endPage(inScript: script, giveUpAt: Date().addingTimeInterval(105)) }
+        if let script = Config.string("TsukiTestLoseContextInScript") { endPage(inScript: script, giveUpAt: Date().addingTimeInterval(105), loseContext: true) }
         after("TsukiQuitAfter") {
             tlog("test", "quitting, as the launch asked")
             SaveMirror.shared.flush()
@@ -192,13 +196,7 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
 
         let content = config.userContentController
         content.add(WeakScriptMessageHandler(self), name: "tsuki")
-        content.addUserScript(WKUserScript(source: nativeScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        let bridgeURL = Bundle.main.bundleURL.appendingPathComponent("native/bridge.js")
-        if let bridge = try? String(contentsOf: bridgeURL, encoding: .utf8) {
-            content.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        } else {
-            tlog("app", "bridge.js is missing from the bundle")
-        }
+        installUserScripts(on: content)
 
         let web = WKWebView(frame: view.bounds, configuration: config)
         web.navigationDelegate = self
@@ -214,6 +212,17 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         web.allowsLinkPreview = false
         web.isInspectable = Config.debugUI   // Safari's Web Inspector, for whoever has a Mac
         return web
+    }
+
+    private func installUserScripts(on content: WKUserContentController) {
+        content.removeAllUserScripts()
+        content.addUserScript(WKUserScript(source: nativeScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let bridgeURL = Bundle.main.bundleURL.appendingPathComponent("native/bridge.js")
+        if let bridge = try? String(contentsOf: bridgeURL, encoding: .utf8) {
+            content.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        } else {
+            tlog("app", "bridge.js is missing from the bundle")
+        }
     }
 
     /// What the page is told about the app before any of its own code runs (bridge.js reads it).
@@ -264,9 +273,11 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         if attempt >= 3 {
             tlog("web", "making the web view again")
             installWebView()
+        } else {
+            // Refresh the injected saveMirror snapshot before reloading so recovery uses the newest mirrored saves.
+            installUserScripts(on: webView.configuration.userContentController)
         }
         tlog("web", "loading \(url.absoluteString) (load #\(serial)\(attempt > 1 ? ", try \(attempt)" : ""))")
-        // The user scripts are made once per web view; the save mirror they carry is only read by a page whose storage is empty.
         webView.load(URLRequest(url: url))
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
             guard let self, let p = self.pending, p.serial == serial else { return }
@@ -427,10 +438,10 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
         })
         observers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             // The warning often comes shortly before the page's process is ended: make the automatic save now.
-            self?.run("globalThis.appSuspend && (globalThis.appSuspend(), 'saved')", label: "memory warning: appSuspend")
+            self?.run("globalThis.appSuspend ? (globalThis.appSuspend(), 'saved') : 'no appSuspend'", label: "memory warning: appSuspend")
         })
         observers.append(nc.addObserver(forName: AudioSession.interruptionEnded, object: nil, queue: .main) { [weak self] _ in
-            self?.run("globalThis.__tsukiBridge && __tsukiBridge.resumeAudio()", label: "audio resume")
+            self?.run("globalThis.__tsukiBridge ? __tsukiBridge.resumeAudio() : 'no bridge'", label: "audio resume")
         })
     }
 
@@ -459,7 +470,7 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
     private func resume() {
         becomeFirstResponder()
         if reloadWhenActive { reloadAfterTermination(); return }
-        run("globalThis.__tsukiBridge && __tsukiBridge.resumeAudio()", label: nil)
+        run("globalThis.__tsukiBridge ? __tsukiBridge.resumeAudio() : null", label: nil)
     }
 
     private func run(_ script: String, label: String?) {
@@ -484,8 +495,145 @@ final class GameViewController: UIViewController, WKNavigationDelegate, WKUIDele
             if let av1 = body["av1"] as? Bool { SchemeHandler.av1Plays = av1 }
         case "action":
             handleAction(body["name"] as? String ?? "")
+        case "host":
+            handleHost(body)
         default:
             tlog("js", "unknown message \(type)")
+        }
+    }
+
+    // MARK: - App host commands (apphost.js)
+
+    private func handleHost(_ body: [String: Any]) {
+        guard let call = (body["call"] as? NSNumber)?.intValue,
+              let name = body["name"] as? String else { return }
+        let args: [String: Any]
+        if let raw = body["args"] as? String,
+           let data = raw.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            args = parsed
+        } else {
+            args = [:]
+        }
+        switch name {
+        case "info":
+            hostReply(call: call, ok: true, value: [
+                "kind": "ios",
+                "shell": 1,
+                "version": Config.version,
+                "langOnly": true,
+                "update": LangPacks.shared.info(),
+            ])
+        case "confirm":
+            LangPacks.shared.confirm()
+            hostReply(call: call, ok: true, value: true)
+        case "open":
+            guard let s = args["url"] as? String,
+                  let url = URL(string: s),
+                  url.scheme?.lowercased() == "https" else {
+                hostReply(call: call, ok: false, value: "not an https address")
+                return
+            }
+            UIApplication.shared.open(url)
+            hostReply(call: call, ok: true, value: true)
+        case "saveFile":
+            exportSaveFile(call: call, args: args)
+        case "fetchText":
+            LangPacks.shared.fetchText(path: args["path"] as? String, hash: args["hash"] as? String) { [weak self] result in
+                switch result {
+                case .success(let text): self?.hostReply(call: call, ok: true, value: text)
+                case .failure(let err): self?.hostReply(call: call, ok: false, value: err.localizedDescription)
+                }
+            }
+        case "stage":
+            LangPacks.shared.stage(id: args["id"] as? String, files: args["files"] as? [[String: Any]], onProgress: { [weak self] done, total in
+                self?.hostEvent(call: call, value: ["done": done, "total": total])
+            }) { [weak self] result in
+                switch result {
+                case .success: self?.hostReply(call: call, ok: true, value: true)
+                case .failure(let err): self?.hostReply(call: call, ok: false, value: err.localizedDescription)
+                }
+            }
+        case "cancel":
+            LangPacks.shared.cancel()
+            hostReply(call: call, ok: true, value: true)
+        case "apply":
+            LangPacks.shared.apply(id: args["id"] as? String, metaObject: args["meta"] as? [String: Any]) { [weak self] result in
+                switch result {
+                case .success: self?.hostReply(call: call, ok: true, value: true)
+                case .failure(let err): self?.hostReply(call: call, ok: false, value: err.localizedDescription)
+                }
+            }
+        default:
+            hostReply(call: call, ok: false, value: "unknown command \(name)")
+        }
+    }
+
+    private func exportSaveFile(call: Int, args: [String: Any]) {
+        guard pendingSaveExport == nil else {
+            hostReply(call: call, ok: false, value: "a save export is already open")
+            return
+        }
+        guard let b64 = args["data"] as? String,
+              let data = Data(base64Encoded: b64) else {
+            hostReply(call: call, ok: false, value: "bad save data")
+            return
+        }
+        let rawName = (args["name"] as? String ?? "savedata000").trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeName = (rawName.isEmpty || rawName.contains("/") || rawName.contains("..")) ? "savedata000" : rawName
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tsuki-export-\(UUID().uuidString)", isDirectory: true)
+        let file = dir.appendingPathComponent(safeName)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            hostReply(call: call, ok: false, value: error.localizedDescription)
+            return
+        }
+        pendingSaveExport = (call, dir, safeName)
+        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let exp = pendingSaveExport else { return }
+        pendingSaveExport = nil
+        try? FileManager.default.removeItem(at: exp.dir)
+        let name = urls.first?.lastPathComponent ?? exp.name
+        tlog("saves", "exported \(name) via Files picker")
+        hostReply(call: exp.call, ok: true, value: ["saved": true, "name": name])
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        guard let exp = pendingSaveExport else { return }
+        pendingSaveExport = nil
+        try? FileManager.default.removeItem(at: exp.dir)
+        hostReply(call: exp.call, ok: true, value: ["saved": false])
+    }
+
+    private func jsonLiteral(_ value: Any) -> String {
+        guard JSONSerialization.isValidJSONObject([value]),
+              let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let arr = String(data: data, encoding: .utf8),
+              arr.count >= 2 else { return "null" }
+        return String(arr.dropFirst().dropLast())
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    private func hostReply(call: Int, ok: Bool, value: Any) {
+        let js = "window.appHostReply && window.appHostReply(\(call), \(ok ? "true" : "false"), \(jsonLiteral(value))); null;"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func hostEvent(call: Int, value: Any) {
+        let js = "window.appHostEvent && window.appHostEvent(\(call), \(jsonLiteral(value))); null;"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 
