@@ -14,7 +14,10 @@
 /* The translation's special letters (private-use U+E000-E2FF, the game font's) are turned into the story font's own
    letters, italic or flipped (textbox.js; #text .ch.mirror, .ch.flip). */
 html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-#stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; overflow: hidden; background: #000; user-select: none; font-family: var(--story-font); color: #fff; }
+/* (overflow clip, where the browser has it: what reaches past the stage is cut off and the stage cannot be scrolled at all. Merely hidden, it
+   still scrolls when something asks for an element to be brought into view: asking that of a question window's button on a phone moved the
+   whole picture up 133 px, with black under it, until the window closed.) */
+#stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; overflow: hidden; overflow: clip; background: #000; user-select: none; font-family: var(--story-font); color: #fff; }
 #gl, #movie { position: absolute; inset: 0; width: 1920px; height: 1080px; }
 /* the touch ring (touchfx.js) over everything, as the game draws it last */
 #touchfx { position: absolute; inset: 0; width: 1920px; height: 1080px; pointer-events: none; z-index: 50; }
@@ -22,6 +25,18 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 #movie-pic { position: absolute; inset: 0; width: 1920px; height: 1080px; display: none; }
 /* A story movie's cover (native 0x40940): black, or white for op1_arc and ed03_ciel, over the picture as it comes and goes. */
 #movie-cover { position: absolute; inset: 0; width: 1920px; height: 1080px; display: none; pointer-events: none; }
+/* A movie's subtitles (subs.js; Portuguese: the prologue's), one line centred at the bottom, white with a black edge, where the patch drew its lines into
+   its movie (the words and frames are the patch's; the look is near its own, not measured to it: the user, 2026-11-14). */
+#movie-subs { position: absolute; inset: 0; width: 1920px; height: 1080px; display: none; pointer-events: none; }
+#movie-subs .sub { position: absolute; left: 0; right: 0; top: var(--sub-top); text-align: center; white-space: pre; color: #fff;
+  font: var(--sub-weight) var(--sub-size)/1 "TsukuGoZh", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  letter-spacing: 2px; -webkit-text-stroke: calc(2 * var(--sub-stroke)) #000; paint-order: stroke fill; -webkit-font-smoothing: antialiased; }
+/* (Portuguese: near the translators' own, regular white on a black box 18 px deeper than the letters; a line of two rows grows upward) */
+#movie-subs.box .sub { top: auto; bottom: var(--sub-bottom); font: 400 var(--sub-size)/var(--sub-row) Roboto, var(--flow-font); letter-spacing: 0; -webkit-text-stroke: 0; }
+#movie-subs.box .sub span { display: inline-block; padding: 0 12px; background: #080808; }
+/* the lines the patch set into the picture beside the movie's own words: white, the story's face, a soft shadow */
+#movie-subs .pic { position: absolute; white-space: pre; color: #fff; font: 400 48px/1 "TsukuMinZh", "TsukuGoZh", "Noto Serif SC", serif;
+  text-shadow: 3px 3px 6px rgba(0, 0, 0, .75); -webkit-font-smoothing: antialiased; }
 #panel { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: url("/assets/ui/DISP_PARTS_JA/txtwindow01-1920.webp") 0 0 / 100% 100% no-repeat; }
 /* The row pitch is the game's, measured on a native page (rows 77.5 px apart: 0x39180 reads the patched cell layout), and the box's top keeps the first row where it was. */
 #text, .logpage { position: absolute; left: 265px; top: 146px; width: 1390px; bottom: 0; font-family: var(--story-font); font-size: var(--story-size); font-weight: 400; line-height: 77.5px; white-space: pre-wrap; pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,.85), 0 0 6px rgba(0,0,0,.45); }
@@ -52,7 +67,7 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 :is(#text, .logpage) .ch.mirror { display: inline-block; transform: scaleX(-1); }
 /* The patch's bank 2 (U+E100): mirrored and italic, a slanted line seen in a mirror. */
 :is(#text, .logpage) .ch.mirror.italic { font-style: italic; }
-:is(#text, .logpage) rt.italic, :is(#text, .logpage) ruby.italic { font-style: italic; }
+:is(#text, .logpage) :is(rt, .rt).italic, :is(#text, .logpage) :is(ruby, .ruby).italic { font-style: italic; }
 /* A run of U+2015 is one element whose dashes overlap, so it draws as one line as in the game, its shadow painted once
    under it (textbox.js setDashJoin); the margin gives the last dash its advance back. */
 :is(#text, .logpage) .dashrun { letter-spacing: var(--dash-join, -0.29em); margin-right: var(--dash-end, 0.29em); }
@@ -123,7 +138,7 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 /* The chapter at the header's left (ui.js chapterTitle), after the game's picture of it (system_phasetitle_ja): the day's figure, a long thin
    stroke, the name in a chancery italic, white, on one line. */
 .chapter { position: absolute; left: 20px; top: 0; height: 84px; display: flex; align-items: center; white-space: nowrap; color: #fff; pointer-events: none; }
-.menufg .chapter { opacity: var(--lv, 1); }
+.menufg .chapter, .menufg .chapter-art { opacity: var(--lv, 1); }
 .chapter-day { position: relative; top: 9px; font: 400 92px/84px "Hoefler Text", "Palatino Linotype", Palatino, "Book Antiqua", "Pagella Bundled", Georgia, "Gelasio Bundled", serif; letter-spacing: 6px; font-variant-numeric: lining-nums; }
 .chapter-stroke { flex: none; position: relative; top: 2px; width: 68px; height: 70px; margin: 0 2px 0 6px; background: linear-gradient(to bottom right, transparent calc(50% - 1.6px), #fff calc(50% - 1px), #fff calc(50% + 1px), transparent calc(50% + 1.6px)); }
 .chapter-name { font-family: "Apple Chancery", "Lucida Calligraphy", "Monotype Corsiva", "URW Chancery L", "TeX Gyre Chorus", "Chorus Bundled", Georgia, "Gelasio Bundled", serif; font-style: italic; line-height: 84px; padding-right: 12px; position: relative; top: 2px; }
@@ -197,6 +212,7 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 .dialog-q { position: absolute; left: 548px; top: 437px; width: 824px; text-align: center; font: 500 40px/64px Georgia, "Gelasio Bundled", serif; color: #fff; white-space: pre-line; }
 /* A notice's text sits at y 214 of 448, where the question's sits at 184 (0x48540 against 0x4ae90). */
 .dialog.notice .dialog-q { top: 509.3px; }
+.dialog.three .dialog-q { top: 428px; font-size: 34px; line-height: 54px; }   /* (three lines over the buttons: the 100% save's warning, home.js) */
 /* SELS and SELA (0x85900 / 0x85e40): the window at x 321 of 640, its question drawn smaller (scale 0.37 x 0.46 of the font's size, against the system question's 0.6 x 0.7) at y 224 - 42.31 s, s the window's scale, centred on the screen. */
 .dialog.story .dialog-win { left: 551px; }
 .dialog.story .dialog-q { font-size: 30px; line-height: normal; top: 437px; transform-origin: 412px 103px; }
@@ -234,6 +250,8 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 .logscroll::-webkit-scrollbar { display: none; }
 .loglist { padding: 40px 0 60px; }
 .logscroll .logpage { position: relative; left: 265px; top: auto; bottom: auto; pointer-events: auto; padding: 26px 0 40px; border-bottom: 1px solid rgba(190, 225, 255, .22); }
+/* An iPhone or iPad (memory.js log): each page a layer of its own, so WebKit backs the pages near the view and not the whole list as one picture. */
+.logscroll.layered .logpage { will-change: transform; }
 .logscroll .logpage:last-child { border-bottom: 0; }
 .logrec.jump { cursor: pointer; }
 /* the line under the cursor glows as a choice's row does (the label's blurred copy added in cyan, 0.44, 1, 1): no box behind it */
@@ -302,7 +320,8 @@ html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 .fc-view { position: absolute; overflow: hidden; scrollbar-width: none; cursor: grab; isolation: isolate; touch-action: none; }
 .fc-view::-webkit-scrollbar { display: none; }
 .fc-view.drag { cursor: grabbing; }
-.fc-map { position: relative; overflow: hidden; }
+/* (zoomed, flowchart.js sets a transform from the map's top left; at the game's size it has none) */
+.fc-map { position: relative; overflow: hidden; transform-origin: 0 0; }
 .fc-titles { position: absolute; left: 0; top: 0; pointer-events: none; }
 /* A day's chapters (flowchart.js), after the game's pictures of them (flow_phasetitle: a narrow face, white, set right), written larger. */
 .fc-chapter { position: absolute; box-sizing: border-box; text-align: right; white-space: nowrap; color: #fff; pointer-events: none;
@@ -394,14 +413,128 @@ div.fc-node { pointer-events: none; cursor: default; }
 /* The opening page (home.js): a tab's page in the first-visit page's column; ABOUT's sections one after another; a link in the plates' lettering; the
    title's PRESS ANY BUTTON at its own size. */
 .hm-part + .hm-part h2 { margin-top: 76px; }
+/* EXTRAS' two titles (home.js EXTRAS_TAB) in their games' colours, with the titles' own three glows in those colours: Kagetsu Tohya's gold
+   (#f4cf7c, its amber #e9a440 outermost), Melty Blood Re·ACT's red (#ff2a46, its crimson outermost). */
+.wl-text .hm-kagetsu h2 { color: #f4cf7c; text-shadow: 0 0 5px rgba(255, 224, 150, .95), 0 0 14px rgba(244, 207, 124, .8), 0 0 28px rgba(233, 164, 64, .55), 0 1px 3px rgba(0, 0, 0, .85); }
+.wl-text .hm-cadenza h2 { color: #6aa2ff; text-shadow: 0 0 5px rgba(140, 184, 255, .95), 0 0 14px rgba(59, 130, 255, .8), 0 0 28px rgba(24, 72, 210, .55), 0 1px 3px rgba(0, 0, 0, .85); }
+.wl-text .hm-melty h2 { color: #ff4a62; text-shadow: 0 0 5px rgba(255, 96, 118, .95), 0 0 14px rgba(255, 42, 70, .8), 0 0 28px rgba(200, 16, 40, .55), 0 1px 3px rgba(0, 0, 0, .85); }
 .hm-text > .hm-logo:first-child { margin: 120px auto 44px; }   /* (the page before a plate is chosen: the logo, and a line under it) */
 .hm-tall { display: none; }   /* (the opening page's parts for a phone held upright: touch.css html.upright) */
 .wl-text .wl-rows.hm-rows { grid-template-columns: max-content 1fr; gap: 14px 44px; }
-.hm-press { display: block; width: 472px; height: 88px; margin: 64px auto 24px; padding: 0; border: 0; cursor: pointer; background: url("/assets/ui/TITLE_PARTS_JA/press_start.webp") 0 0 / 100% 100% no-repeat; }
+.hm-press { display: block; width: 472px; height: 88px; margin: 40px auto 24px; padding: 0; border: 0; cursor: pointer; background: url("/assets/ui/TITLE_PARTS_JA/press_start.webp") 0 0 / 100% 100% no-repeat; }
+/* The language's plates on PLAY ONLINE (home.js langBlock): the panel's own plates, side by side over the prompt. */
+.hm-lang { margin: 44px 0 0; text-align: center; }
+.wl-text .hm-centre { text-align: center; }   /* PLAY ONLINE's "Press F to exit fullscreen." */
+.wl-text .hm-lang h3 { margin: 0 0 16px; }
+.hm-lang-row { display: flex; justify-content: center; gap: 28px; }
+.hm-lang-row .qbtn { position: relative; flex: none; }
+.hm-en { margin: 28px 0 0; }
+/* The opening page in Japanese or Chinese (home.js, sitewords.js): Latin letters, figures and commands keep the page's own face, the rest is set in the game's
+   mincho (Japanese's, or the Chinese patch's), then the system's. html.ui-* is the page's language (lang.js UILANG), which in an app can be the device's
+   before that language's files are in: the system's faces then. */
+html.ui-ja .hm-page { --hm-cjk: "TsukuMin", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", serif; }
+html.ui-zh .hm-page { --hm-cjk: "TsukuMinZh", "TsukuGoZh", "Songti SC", "SimSun", "Noto Serif SC", serif; }
+html:is(.ui-ja, .ui-zh) .hm-page :is(.wl-text, .wl-text h2, .wl-text h3, .wl-what, .hm-notice h3) { font-family: Georgia, "Times New Roman", "Gelasio Bundled", var(--hm-cjk); }
+html.ui-ja .hm-page .wl-text { word-break: auto-phrase; }   /* (Japanese rows break between phrases, not inside a word such as 中文, where the browser can) */   /* English's two translations, opened under the three by ENGLISH (home.js EN_PLATES) */
+.wl-text .hm-lang-note { margin: 16px 0 0; font-size: 24px; line-height: 32px; color: #c9d8e6; white-space: pre-line; }   /* (its two sentences on rows of their own) */
+/* LANGUAGE's list of what each language is: a block centred under the plates, its rows read from the left, then the one line under it */
+.wl-text .hm-lang .wl-rows.hm-lang-rows { display: inline-grid; margin: 48px 0 0; text-align: left; }
+.wl-text .hm-lang .hm-lang-rows + .hm-lang-note { margin-top: 22px; }
+/* Export and Import on SAVE DATA (home.js savesBlock): two of the panel's own plates side by side under the page's words, their keys, and a line
+   that says what was done. */
+/* The app's updates on PLAY's page (home.js updateBlock): the plate that looks for one, and under it where things stand and the version in use. */
+.hm-update { margin: 36px 0 44px; text-align: center; }
+.wl-text .hm-update-version { margin: 14px 0 0; font-size: 24px; line-height: 34px; color: #c9d8e6; }
+.wl-text .hm-update-version:empty { display: none; }
+.hm-saves { margin: 40px 0 44px; text-align: center; }
+.wl-text .hm-data h3 { margin-top: 28px; }
+.wl-text .hm-data .wl-facts { grid-template-columns: repeat(4, 1fr); margin: 20px 0 0; }   /* (the four figures across the page) */
+.wl-text .hm-data-none { margin: 0; color: #c9d8e6; }
+.wl-text .hm-data-file { margin: 22px 0 0; font-size: 26px; line-height: 36px; color: #bfeeff; }
+.hm-save-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 28px; }
+.hm-save-row .qbtn { position: relative; flex: none; }
+.wl-text .hm-save-note { margin: 18px 0 0; font-size: 24px; line-height: 34px; color: #c9d8e6; }
+.wl-text .hm-save-status:empty { display: none; }
+.wl-text .hm-save-status { margin: 18px 0 0; font-size: 28px; line-height: 38px; color: #bfeeff; text-shadow: 0 0 9px rgba(110, 195, 255, .75), 0 1px 3px rgba(0, 0, 0, .85); }
+.wl-text .hm-save-status.bad { color: #ffd27a; text-shadow: 0 0 9px rgba(255, 170, 60, .7), 0 1px 3px rgba(0, 0, 0, .85); }
+/* PLAY ONLINE's lines where the browser can't play the game's sound or its movies (home.js mediaBlock, formats.js) */
+.wl-text .hm-media:empty { display: none; }
+.wl-text .hm-cant { color: #ff7a7a; text-shadow: 0 0 9px rgba(255, 60, 60, .6), 0 1px 3px rgba(0, 0, 0, .9); }
 .hm-notice { margin: 0 0 40px; padding: 26px 40px 10px; background: url("/assets/ui/MENU_PARTS_JA/underline.webp") 0 0 / 100% 16px no-repeat, url("/assets/ui/MENU_PARTS_JA/underline.webp") 0 100% / 100% 16px no-repeat, rgba(0, 12, 26, .55); }
 .wl-text .hm-notice h3 { margin: 6px 0 14px; font-size: 44px; line-height: 56px; color: #fff; text-align: center; text-shadow: 0 0 5px rgba(112, 255, 255, .95), 0 0 14px rgba(112, 255, 255, .8), 0 0 28px rgba(64, 200, 255, .55), 0 1px 3px rgba(0, 0, 0, .85); }
 .wl-text .hm-notice-off { margin: 0 0 14px; text-align: center; color: #ffd27a; text-shadow: 0 0 9px rgba(255, 170, 60, .7), 0 1px 3px rgba(0, 0, 0, .85); }
 .wl-text .hm-notice .wl-rows { grid-template-columns: max-content 1fr; gap: 10px 40px; margin: 0 0 18px; }
 .hm-notice .wl-what { font-size: 28px; line-height: 38px; color: #e8f1fb; }
+/* the notice alone, in the middle of the screen, where there is no WebGL 2 (home.js showNoGl) */
+.wl-text.nogl { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 150px; }
+.wl-text.nogl .hm-notice { margin: 0; }
 .hm-link { display: inline-block; margin: 6px 0 20px; font: 400 34px/44px "PT Sans Narrow", "Ubuntu Condensed", "Arial Narrow", "PT Sans Narrow Bundled", "Segoe UI", "Helvetica Neue", Arial, sans-serif; color: #f2f6f8; text-decoration: underline 1px rgba(191, 238, 255, .55); text-underline-offset: 7px; text-shadow: 0 0 9px rgba(110, 195, 255, .75); }
+/* A link among a paragraph's words (home.js "linked"): the paragraph's letters and size, the underline and glow the page's links have, its words kept on one line (a name and its year). */
+.hm-inline { white-space: nowrap; color: #f2f6f8; text-decoration: underline 1px rgba(191, 238, 255, .55); text-underline-offset: 6px; text-shadow: 0 0 9px rgba(110, 195, 255, .75); }
+.hm-inline:hover { color: #fff; text-decoration-color: #bfeeff; text-shadow: 0 0 9px rgba(112, 255, 255, .95), 0 0 18px rgba(64, 200, 255, .6); }
 .hm-link:hover { color: #fff; text-decoration-color: #bfeeff; text-shadow: 0 0 9px rgba(112, 255, 255, .95), 0 0 18px rgba(64, 200, 255, .6); }
+
+/* ---- Japanese (lang.js: html.ja) ---------------------------------------------------------------------------------------------------------------------
+   The original game's own text, as its engine sets it (measured on frames of the unpatched executable and read from its text object, 0xbf0f8): the game's
+   mincho face at 45.6 px with 4 px between letters, so a cell is 49.6 px and a row holds 28; rows 81 px apart from (264, 156.7). The rows are the
+   engine's (textbox.js ROW), so nothing wraps here; a letter the row's rules let hang (a 29th cell) runs past the box, as it does in the game. */
+@font-face { font-family: "TsukuMin"; src: url("/assets/ja/fonts/TsukuMin.ttf") format("truetype"); font-display: block; }
+@font-face { font-family: "TsukuGo"; src: url("/assets/ja/fonts/TsukuGo.ttf") format("truetype"); font-display: block; }
+@font-face { font-family: "SeuratProJa"; src: url("/assets/ja/fonts/SeuratPro.otf") format("opentype"); font-display: block; }
+/* (the story's face is set where the story's text is, not as --story-font: the port's own English words, the opening page among them, keep theirs) */
+html.ja { --ja-font: "TsukuMin", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", serif; --ja-size: 45.6px; --cell: 49.6px; --gap: 4px;
+  /* the menus' own words (scene names, the flowchart's titles and notes, the Music Player's tracks): their Japanese in the game's gothic face, the Latin
+     letters and figures in the faces they always had (a face is asked only for the letters the ones before it lack) */
+  --flow-font: Helvetica, Arial, "Arimo Bundled", "TsukuGo", "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif; --gallery-font: Inter, "TsukuGo", "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif; }
+html.ja :is(#text, .logpage) { left: 264px; top: 146.7px; width: 1388.8px; font-family: var(--ja-font); font-size: var(--ja-size); line-height: 81px; white-space: pre; letter-spacing: var(--gap); font-kerning: none; font-feature-settings: "palt" 0, "kern" 0; font-variant-east-asian: full-width; -webkit-font-smoothing: antialiased; }
+html.ja #text.balloon { font-family: "SeuratProJa", var(--ja-font); }
+html.ja :is(#text, .logpage) .seg.glued { margin-left: 2px; }
+/* a narrow letter: half a cell, whatever its glyph's own advance */
+html.ja :is(#text, .logpage) .ch.hw { display: inline-block; width: calc(var(--cell) / 2); letter-spacing: 0; text-align: center; font-variant-east-asian: normal; }
+/* Ruby: half the size, 2 px between its letters, centred on its base and taking no room of its own, so the cells stay where they are (native frames:
+   a reading wider than its base runs out over the letters on both sides). Spans here, not <ruby> / <rt> (textbox.js fillSegment): WebKit keeps an
+   <rt> in the row whatever its position, so each reading took a row of its own on iPhones and in Safari (GitHub issue 16). The tags stay named for a
+   page saved before that (textbox.js spanReadings changes them as it is restored). */
+html.ja :is(#text, .logpage) :is(ruby, .ruby) { position: relative; display: inline; }
+html.ja :is(#text, .logpage) :is(rt, .rt) { position: absolute; display: block; left: calc(50% - var(--gap) / 2); bottom: 100%; transform: translate(-50%, -2px); padding-left: 2px; font-size: 22.8px; line-height: 1; letter-spacing: 2px; white-space: nowrap; text-align: center; }
+html.ja :is(#text, .logpage) :is(rt, .rt) .ch.hw { width: 12.4px; }
+/* A run of dashes is one solid line across its cells (318 to 458 of 313.6 to 462.4 for three, 2 px, a little above the middle), a run of blocks one bar. */
+html.ja :is(#text, .logpage) .dashrun { position: relative; display: inline-block; width: calc(var(--n) * var(--cell) - var(--gap)); margin-right: var(--gap); letter-spacing: 0; white-space: nowrap; -webkit-text-fill-color: transparent; text-shadow: none; }
+html.ja :is(#text, .logpage) .dashrun::after { content: ""; position: absolute; left: 4.4px; right: 0; top: calc(50% - 1px); height: 2.4px; background: currentColor; box-shadow: 0 1px 3px rgba(0,0,0,.85), 0 0 6px rgba(0,0,0,.45); }
+html.ja :is(#text, .logpage) .blockrun { width: calc(var(--n) * var(--cell) - var(--gap) - 6px) !important; margin: 0 calc(var(--gap) + 3px) 0 3px; height: .88em; vertical-align: -.1em; }
+html.ja :is(#text, .logpage) .glyph { width: calc(var(--n) * var(--cell) - var(--gap)) !important; margin-right: var(--gap); letter-spacing: 0; background-size: calc(21 * var(--cell)) 29em; }
+/* @b: the line runs leftwards from the row's right end */
+html.ja :is(#text, .logpage) .seg.back { display: inline-block; width: 100%; direction: rtl; unicode-bidi: bidi-override; }
+html.ja .choice { font-family: var(--ja-font); font-size: var(--ja-size); letter-spacing: var(--gap); font-kerning: none; -webkit-font-smoothing: antialiased; }
+html.ja .confsample { font-family: var(--ja-font); }
+
+/* ---- Chinese (lang.js: html.zh, with html.ja) -----------------------------------------------------------------------------------------------------------
+   The Chinese patch changes the original game's files and none of its code, so its text is set as html.ja sets it, in the patch's own faces (zh/fonts:
+   it put them under the original's file names; its TsukuMin is a Founder Jinling face, its TsukuGo Microsoft YaHei with Yu Gothic, its SeuratPro a
+   Founder face; here cut down to the letters Chinese's files use, build_zh.py). The story's face lacks a few letters the lines use (♪, ・, ー, some
+   traditional forms): those come from the patch's gothic face, as they do in the game (a native frame of the patch's lines). */
+/* (?v=3: rebuilt 2026-11-16 from the Chinese patch v3.0, with the opening page's letters; a new address each time, the site keeping a font a month) */
+@font-face { font-family: "TsukuMinZh"; src: url("/assets/zh/fonts/TsukuMin.woff2?v=3") format("woff2"); font-display: block; }
+@font-face { font-family: "TsukuGoZh"; src: url("/assets/zh/fonts/TsukuGo.woff2?v=3") format("woff2"); font-display: block; }
+@font-face { font-family: "SeuratProZh"; src: url("/assets/zh/fonts/SeuratPro.woff2?v=3") format("woff2"); font-display: block; }
+html.zh { --ja-font: "TsukuMinZh", "TsukuGoZh", "PingFang SC", "Microsoft YaHei", "Noto Serif SC", serif;
+  --flow-font: Helvetica, Arial, "Arimo Bundled", "TsukuGoZh", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif; --gallery-font: Inter, "TsukuGoZh", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif; }
+html.zh #text.balloon { font-family: "SeuratProZh", var(--ja-font); }
+
+/* ---- Russian (lang.js: html[lang="ru"], Living FLCL's translation) --------------------------------------------------------------------------------------
+   The story's lines are set as the translators' patch sets them: a humanist sans at 44px with a black outline in place of the shadow. Their patch's own
+   face is Microsoft's Calibri cut down to its Cyrillic; this is Carlito, the free face made to Calibri's widths, cut down under a name of its own (web-dev/tools/build_ru.py: SIL OFL 1.1, web/app/fonts/Carlito-OFL.txt),
+   with the Latin the English scenes need (the translation is unfinished, and those scenes play in English, in the same lettering). The Q&A corners'
+   balloons are among them and keep the game's balloon face. The page's own words keep theirs. */
+@font-face { font-family: "Russian Story"; src: url("/assets/ru/fonts/Russian-Story.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: block; }
+html[lang="ru"] { --ru-font: "Russian Story", "Arimo Bundled", "Segoe UI", sans-serif; }
+html[lang="ru"] :is(#text:not(.balloon), .logpage, .choice) { font-family: var(--ru-font); font-size: 44px; font-kerning: normal; letter-spacing: 0.15px; paint-order: stroke fill; -webkit-text-stroke: 3.6px #000; }
+html[lang="ru"] :is(#text:not(.balloon), .logpage) { text-shadow: none; }
+html[lang="ru"] :is(#text:not(.balloon), .logpage) :is(.edge6, .edge7, .edge8, .edge9) { -webkit-text-stroke-color: var(--edge); text-shadow: none; }
+html[lang="ru"] :is(#text:not(.balloon), .logpage) :is(.glyph, .blockrun, .dashrun) { -webkit-text-stroke-width: 0; }
+html[lang="ru"] .confsample { font-family: var(--ru-font); }
+html[lang="ru"] .helpbar { gap: 24px; }
+/* The Russian logo keeps the game's canvas (560 x 648) with its lettering in the lower part only (from 337 down: the large calligraphy over it is
+   gone), so the opening page shows that part and not the empty half above it. */
+html[lang="ru"] .wl-logo { height: 187px; background-size: 336px 389px; background-position: 0 100%; }
+html[lang="ru"] .rt-logo { top: 200px; height: 233px; background-size: 420px 486px; background-position: 0 100%; }   /* (the phone's rotate screen, touch.css) */

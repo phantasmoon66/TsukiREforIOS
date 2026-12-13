@@ -6,6 +6,9 @@
 //   068 a delay in ms before the command acts (sound effects; a per-channel frame countdown, 0x66200 / 0x65e50),
 //   069 a start offset in samples (MPLY; nn::atk StartInfo offset type 2, 0xee200), 070 the character (1-19) whose
 //   voice setting the sound follows (voiced sound effects, SEV_*).
+import { appleTouch } from "./touch.js";
+import { MEMORY } from "./memory.js";
+
 export function parseOpts(args) {
   const o = {};
   for (const a of args) {
@@ -113,11 +116,31 @@ const MUSIC_CUT = 416.6666564941406;   // 0x9c470: the track replaced without a 
 const MAX_STEPS = 1800;
 
 const PACKS_KEPT = 8;   // packs held in memory at once (about 1.5 MB each)
+const SOUNDS_KEPT = 80;  // decoded sounds kept at most, whatever their size
+
+// The decoded sounds kept for their next use take at most this many bytes. A decoded sound is its samples as 32-bit floats, so a
+// track of three minutes at 48 kHz in stereo takes 69 MB, and the longest (MOON01_BGM33, 308 s) 113 MB; with only a count to keep
+// them to, six tracks took a page on an iPhone from 237 to 826 MB, and an iPhone ends a page that takes much (GitHub issue 8). As the
+// pictures' budget (renderer.js), by what the device says of its memory, an iPhone or an iPad (which say nothing) as the least.
+// Android has no cap of its own here (unlike the pictures): one of 384 MB on 2026-11-21 was followed at once by an OPPO Find X8 player's sound
+// crackling, which it had not done before, and was taken back the same day (FIXES.md).
+export function soundBudget(win = globalThis) {
+  const memory = win.navigator?.deviceMemory || (appleTouch(win) ? 2 : 8);
+  return (memory <= 2 ? 256 : memory <= 4 ? 384 : 768) * 1024 * 1024;
+}
+// The bytes of a decoded sound.
+export const soundBytes = (buf) => (buf?.length || 0) * (buf?.numberOfChannels || 1) * 4;
 
 export class Audio {
   constructor() {
     this.ctx = null;
-    this.buffers = new Map();
+    this.buffers = new Map();     // url -> the decoding or decoded sound, the least recently used first
+    this.sizes = new Map();       // url -> { buf, bytes } once decoded
+    this.budget = soundBudget();
+    // The sources playing, each with the nodes made for it (node), so that one that has stopped can let go of its samples (letGo): where
+    // this is on (memory.js: an iPhone or an iPad). source -> { parts, ctx }
+    this.release = MEMORY.sounds;
+    this.live = new Map();
     this.se = new Map();          // channel 0-19 -> the record its handle plays (state 1, or 2 while fading out)
     this.seLast = Array(20).fill(-1);   // 0x146e6cc: each channel's last scripted volume (-1 after a script ends)
     this.seChar = Array(20).fill(0);    // 0x146e690: the 070 of the channel's last SEPL
@@ -159,9 +182,19 @@ export class Audio {
   start() {
     if (this.muted) return;
     if (this.ctx) {
-      if (this.ctx.state === "suspended") this.ctx.resume();
+      // Not only "suspended": on an iPhone or an iPad the sound is "interrupted" when another app, a call or Siri takes it, and it
+      // may stay so when they are done; a press resumes it (issue 8: the sound gone after switching apps).
+      // A closed one is what pagehide leaves (main.js) when the browser keeps the page for Back / Forward and shows it again as it was:
+      // nothing reopens it, so the sound is made again in a new one, what was playing going on from where it was (renew).
+      if (this.ctx.state === "closed") this.renew();
+      else if (this.ctx.state !== "running") this.ctx.resume()?.catch?.(() => {});
       return;
     }
+    this.open();
+  }
+
+  // A context, its master and groups, at the volumes set.
+  open() {
     this.ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000, latencyHint: "interactive" });
     this.master = this.ctx.createGain();
     this.master.connect(this.ctx.destination);
@@ -335,16 +368,41 @@ export class Audio {
 
   async buffer(url) {
     let p = this.buffers.get(url);
-    if (!p) {
-      p = (async () => {
-        const data = await this.soundData(url);
-        return this.decoder().decodeAudioData(data);
-      })();
+    if (p) {
+      this.buffers.delete(url);   // the newest use goes last
       this.buffers.set(url, p);
-      p.catch(() => this.buffers.delete(url));
-      if (this.buffers.size > 80) this.buffers.delete(this.buffers.keys().next().value);
+      return p;
     }
+    p = (async () => {
+      const data = await this.soundData(url);
+      return this.decoder().decodeAudioData(data);
+    })();
+    this.buffers.set(url, p);
+    p.then((buf) => {
+      this.decoded = true;   // (a sound has played here: formats.js's warning is never shown then)
+      if (this.buffers.get(url) !== p) return;
+      this.sizes.set(url, { buf, bytes: soundBytes(buf) });
+      this.trim();
+    }, () => { if (this.buffers.get(url) === p) this.buffers.delete(url); });
     return p;
+  }
+
+  // Lets the least recently used decoded sounds go until those kept take no more than budget bytes and number no more than SOUNDS_KEPT.
+  // What plays (the music, the one fading out, the effects' channels) stays, and so does a sound still decoding. trim(0) keeps only
+  // those: main.js, as the page goes out of sight.
+  trim(budget = this.budget) {
+    let bytes = 0;
+    for (const s of this.sizes.values()) bytes += s.bytes;
+    if (bytes <= budget && this.buffers.size <= SOUNDS_KEPT) return;
+    const playing = new Set(this.records().map((r) => r.n?.s?.buffer).filter(Boolean));
+    for (const url of [...this.buffers.keys()]) {
+      if (bytes <= budget && this.buffers.size <= SOUNDS_KEPT) break;
+      const s = this.sizes.get(url);
+      if (!s || playing.has(s.buf)) continue;
+      this.buffers.delete(url);
+      this.sizes.delete(url);
+      bytes -= s.bytes;
+    }
   }
 
   // A buffer source through its own gain, then placed left / right as nn::atk places it (panMatrix: a stream or a
@@ -361,6 +419,7 @@ export class Audio {
     const g = ctx.createGain();
     g.gain.value = gain;
     s.connect(g);
+    const parts = [s, g];
     const channels = buf.numberOfChannels || 2;
     const matrix = panMatrix(stream, channels, pan);
     const [[a, b], [c, d] = [0, 0]] = matrix;
@@ -371,6 +430,7 @@ export class Audio {
       k.gain.value = a;
       g.connect(k);
       k.connect(this.groups[group]);
+      parts.push(k);
     } else {
       // each channel's share of each side: a splitter, a gain per channel and side, a two-channel merger
       const split = channels >= 2 ? ctx.createChannelSplitter(channels) : null;
@@ -382,16 +442,91 @@ export class Audio {
         k.gain.value = v;
         if (split) split.connect(k, ch); else g.connect(k);
         k.connect(merge, 0, side);
+        parts.push(k);
       }));
       merge.connect(this.groups[group]);
+      parts.push(merge);
+      if (split) parts.push(split);
     }
-    s.start(0, offset > 0 && offset < buf.duration ? offset : 0);
-    return { s, g, matrix };
+    const from = offset > 0 && offset < buf.duration ? offset : 0;
+    s.start(0, from);
+    if (this.release) {
+      // (after the sound's own end handler, set by whoever plays it, which is given the source as it was)
+      this.live.set(s, { parts, ctx });
+      s.addEventListener?.("ended", () => setTimeout(() => this.letGo(s), 0));
+    }
+    // (at: the context's time at the sound's top, and the group and options: what renew needs to start it again elsewhere)
+    return { s, g, matrix, group, opts: { loop, stream, pan }, at: ctx.currentTime - from };
   }
 
   stopNode(n) {
     if (!n || !n.s) return;
     try { n.s.stop(); } catch { /* already stopped */ }
+    // a sound system that is not running (not yet started by a press, or held by the phone: a call, another app's sound) carries the stop
+    // out only once it runs again, and until then says nothing has ended
+    if (this.release && this.ctx?.state !== "running") this.letGo(n.s);
+  }
+
+  // A source that has stopped is taken out of the graph and gives up its samples. WebKit keeps a source's decoded sound for as long as the
+  // source is in the graph, whatever the page's own cache has let go of (trim); a source that has ended leaves the graph by itself, but in a
+  // context that is not running none ever ends, and a stop is carried out only once it runs again. Day 13 played for 200 s in a context
+  // never started (iOS 18.5 Simulator, GitHub issue 16): the page's sounds went from 44 to 530 MB while the cache said 252; with this, 282.
+  // Only a sound the game has stopped, or one that has ended, is let go: one still due to play is left as it is, however long the context
+  // stands (a line's voice goes on from where it was when the player comes back: renew).
+  letGo(s) {
+    const t = this.live.get(s);
+    if (!t) return;
+    this.live.delete(s);
+    for (const part of t.parts) { try { part.disconnect(); } catch { /* not connected */ } }
+    try { s.buffer = null; } catch { /* a browser that will not have it unset */ }
+  }
+
+  // Where in its sound a node is at the context's time t (every source plays at rate 1): looping in its loop region once
+  // it gets to the region's end; -1 for a sound played once that is over.
+  playedTo(n, t) {
+    const s = n.s, d = s.buffer?.duration || 0, p = Math.max(0, t - (n.at ?? t));
+    if (!s.loop) return p < d ? p : -1;
+    const a = s.loopStart || 0, b = s.loopEnd > a ? s.loopEnd : d;
+    return p < b || b <= a ? p : a + ((p - b) % (b - a));
+  }
+
+  // A node started again in the context now in use, from where it was at the old context's time t, at the gain it had;
+  // the same object, so whatever holds it (a record, a voice slot, a voice's wait) goes on holding it, and its end
+  // handler moves with it. A sound played once that was over gets its end now. True if it plays on.
+  moveNode(n, t) {
+    if (!n?.s?.buffer) return false;
+    const old = n.s, ended = old.onended, pos = this.playedTo(n, t);
+    old.onended = null;
+    try { old.stop(); } catch { /* stopped */ }
+    if (pos < 0) { this.letGo(old); ended?.call(old); return false; }
+    Object.assign(n, this.node(old.buffer, n.group, { ...n.opts, offset: pos, gain: n.g.gain.value }));
+    n.s.onended = ended;
+    this.letGo(old);
+    return true;
+  }
+
+  // The sound made again (issue 8). On an iPhone or an iPad, a page that has been out of sight (another app, Split View,
+  // the app switcher) can come back with its sound cut off while its context says it is running, so neither main.js's
+  // resume nor start()'s brings it back (Chrome and Firefox there: a tap did not). main.js marks the sound stale as the
+  // page goes out of sight (iPhone and iPad only) and calls this at the first press after it is back, not under the
+  // rotate screen: a new context, and everything that was playing moved to it from where it was, the levels and their
+  // fades going on from where they were; the gallery's music player moves its own track (player, gallery.js).
+  renew() {
+    this.stale = false;
+    const old = this.ctx;
+    if (!old || this.muted) return;
+    const was = old.currentTime;
+    this.open();
+    const shift = this.ctx.currentTime - was;
+    for (const rec of this.records()) {
+      rec.lv.t0 += shift;
+      if (rec.n && rec.state !== 0 && this.moveNode(rec.n, was)) this.schedule(rec);
+    }
+    for (const n of this.voice) this.moveNode(n, was);
+    for (const n of [this.test, ...(this.sys || [])]) if (n?.s && !this.voice.includes(n)) this.moveNode(n, was);
+    this.player?.moved?.(was);
+    for (const [s, kept] of [...this.live]) if (kept.ctx === old) this.letGo(s);   // (what was not moved goes with the old context)
+    old.close?.()?.catch?.(() => {});
   }
 
   // ---- channel records ------------------------------------------------------------------------------------
@@ -759,10 +894,13 @@ export class Audio {
         const n = this.node(buf, "voice", { gain, stream: true });
         slot.node = n;
         this.voice.push(n);
-        n.ended = new Promise((r) => { n.s.onended = r; });
-        n.s.addEventListener("ended", () => {
-          this.voice = this.voice.filter((v) => v !== n);
-          if (slot.node === n) slot.node = null;
+        // (one end handler, not a listener as well: renew moves it to the node's new source)
+        n.ended = new Promise((r) => {
+          n.s.onended = () => {
+            this.voice = this.voice.filter((v) => v !== n);
+            if (slot.node === n) slot.node = null;
+            r();
+          };
         });
       } catch (e) { console.warn(e.message); }
     })();

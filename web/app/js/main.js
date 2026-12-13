@@ -1,19 +1,27 @@
 // main.js - the game's window: input, the frame loop, settings, saving; the screens themselves are in ui.js.
 import { TouchFx } from "./touchfx.js";
-import { installTouch } from "./touch.js";
+import { appleTouch, installTouch } from "./touch.js";
 import { relettered } from "./confart.js";
 import { Renderer } from "./renderer.js";
 import { Audio } from "./audio.js";
 import { TextBox } from "./textbox.js";
 import { VM, markSaved } from "./vm.js";
-import { QUICK_BAR, UI } from "./ui.js";
+import { QUICK_BAR, UI, kept as menuPictures } from "./ui.js";
 import { KeyMap, keyName } from "./keys.js";
+import { GamepadDriver } from "./gamepad.js";
 import { advanceRandom, textShakePixels } from "./effects.js";
 import { openFlowchart } from "./flowchart.js";
 import { openGallery, preloadGallery } from "./gallery.js";
 import { welcomeDue, markWelcomed } from "./welcome.js";
-import { openHome, homeDue } from "./home.js";
-import { Preloader, RANK, movieUrl } from "./preload.js";
+import { openHome, homeDue, showNoGl } from "./home.js";
+import { mediaLine, soundPlays } from "./formats.js";
+import { tr } from "./sitewords.js";
+import { LANG, ORIG, PT, RU, isBorrowed } from "./lang.js";
+import { HOST } from "./apphost.js";
+import { createPresence } from "./presence.js";
+import { savesReplaced } from "./savefile.js";
+import { Preloader, RANK, movieUrl, fontsFor } from "./preload.js";
+import { subsFor, showSubs } from "./subs.js";
 import { REWIND_FIXED, ROUTE_FLAGS, fvar } from "./flowchart-model.js";
 import { CLICK_MARK, STORY_MOVIES, TITLE_MOVIE_LOOP, movieLook, movieQuestion, nextTitleStage, titleMusic as titleTrack, titleVariant } from "./uifx.js";
 
@@ -59,8 +67,10 @@ addEventListener("pointerdown", (e) => {
   if (x >= 0 && y >= 0 && x < 1920 && y < 1080) touchFx.touch(x, y);
 }, true);
 
-const gfx = new Renderer($("gl"));
+// With no WebGL 2 nothing can be drawn: the page says so, and how to turn it on (home.js NO_GL), and goes no further.
+const gfx = (() => { try { return new Renderer($("gl")); } catch (e) { showNoGl($("ui")); throw e; } })();
 const audio = new Audio();
+soundPlays();   // (asked now, answered long before the opening page or the title wants it)
 const text = new TextBox();
 
 function toast(msg, ms = 2000) {
@@ -116,9 +126,11 @@ function popup(kind) {
 // and no confirmation for it (+0x60 = 0), fast forward "Read" (+0x1e = 1: 0x40ed0 and 0x77790 stop it at unread
 // text), letters fading in and earlier lines fading out (+0x61 = +0x62 = 0).
 const DEFAULTS = { textSpeed: 35, readSpeed: 15, autoPage: 3000, autoClick: 2200, skipRead: false, voiceOn: true, voiceStop: true,
-  wholeUnread: false, wholeRead: false, skipConfirm: false, fastForward: "read", fadeUnread: true, fadeRead: true };
+  wholeUnread: false, wholeRead: false, skipConfirm: false, fastForward: "read", fadeUnread: true, fadeRead: true, discordPresence: false };
 let settings = { ...DEFAULTS };
 try { Object.assign(settings, JSON.parse(localStorage.getItem("tsuki.settings") || "{}")); } catch { /* defaults */ }
+// Discord Rich Presence (presence.js), made once the desktop app's info says it is there (below).
+let presence = null, presenceAvailable = false;
 function setSetting(k, v) {
   settings[k] = v;
   try { localStorage.setItem("tsuki.settings", JSON.stringify(settings)); } catch { /* not saved */ }
@@ -137,6 +149,7 @@ function setSetting(k, v) {
   vm.voiceOn = settings.voiceOn;
   vm.voiceStop = settings.voiceStop;
   audio.setVoiceSwitch(settings.voiceOn);   // voiced effects playing follow the switch (0x9b7f0, type-2 channels)
+  presence?.setEnabled(!!settings.discordPresence);
 }
 
 // The marks' cell counter (0x572b60) is one for all of them: 0x38ec0 adds the frames while a mark is drawn and takes
@@ -218,8 +231,19 @@ const titleNext = () => nextTitleStage(ui.titleStageNow(), vm.flow.started);
 let moviesDone = null;
 function movieCover() {
   let c = $("movie-cover");
-  if (!c) { c = document.createElement("div"); c.id = "movie-cover"; (moviePic || $("movie")).after(c); }
+  if (!c) { c = document.createElement("div"); c.id = "movie-cover"; ($("movie-subs") || moviePic || $("movie")).after(c); }
   return c;
+}
+// Where a movie's subtitles are set (subs.js): over the movie and its painted copy, under the cover that fades it, as the patch's burned-in lines were.
+function movieSubs() {
+  let s = $("movie-subs");
+  if (!s) {
+    s = document.createElement("div");
+    s.id = "movie-subs";
+    const c = $("movie-cover");
+    if (c) c.before(s); else (moviePic || $("movie")).after(s);
+  }
+  return s;
 }
 // opts.story: a TOMP movie, opts.number its number, opts.seen whether it has been seen before (G005).
 // opts.music: { at, n } plays music n once the movie has run `at` seconds (the gallery's prologue: 2 at 360 s, 0x19040).
@@ -231,6 +255,11 @@ function playMovie(name, opts = {}) {
     const v = movieElement(name);
     v.style.display = "block";
     if (paintsMovies) paintMovie(v);
+    // Portuguese: the translators' lines, set over the Japanese prologue (subs.js). Where that movie cannot be read (an app that has not got it yet), the
+    // English one plays in its place, without them: `instead` is its address until it has been turned to. (Only before anything
+    // has played: one that stops on its way ends, as any movie does.)
+    let stopSubs = null, over = false, tries = 0, instead = isBorrowed(`movie/${name}.mp4`) ? `/assets/movie/${name}.mp4` : null;
+    subsFor(name).then((data) => { if (data && !over && !tries) stopSubs = showSubs(v, data, movieSubs()); });
     v.loop = false;
     v.titleLoop = false;
     v.volume = audio.vol.bgmMute ? 0 : Math.max(0, Math.min(1, audio.vol.bgm));   // movies play at the music volume
@@ -251,6 +280,8 @@ function playMovie(name, opts = {}) {
     const listen = () => { if (cue && v.currentTime >= cue.at) { v.removeEventListener("timeupdate", listen); audio.playBGM(cue.n, {}); } };
     if (cue) v.addEventListener("timeupdate", listen);
     const finish = () => {
+      over = true;
+      stopSubs?.();
       v.removeEventListener("timeupdate", listen);
       v.pause();
       v.removeAttribute("src");
@@ -278,7 +309,13 @@ function playMovie(name, opts = {}) {
       prologueMusic();
     };
     movieCanPass = look ? () => !rule || opts.seen || !!((vm.getVar("G005") >> rule[0]) & 1) : null;
-    v.onended = v.onerror = () => { ended = true; if (!look) finish(); };
+    const gone = () => {
+      if (instead && !v.currentTime) { const url = instead; instead = null; tries++; stopSubs?.(); stopSubs = null; v.src = url; start(); return; }
+      ended = true;
+      if (!look) finish();
+    };
+    v.onended = () => { ended = true; if (!look) finish(); };
+    v.onerror = () => { if (!tries || v.error) gone(); };   // (an error said of the movie already given up on is not the English one's)
     if (look) {
       const step = (now) => {
         if (!moviesDone && !passing) return;
@@ -298,9 +335,11 @@ function playMovie(name, opts = {}) {
       requestAnimationFrame(step);
     }
     // Before the first click a browser refuses to start a movie with sound: it then plays muted rather than not at all.
-    v.play().catch((e) => {
-      if (e && e.name === "NotAllowedError" && !v.muted) { v.muted = true; v.play().catch(() => { ended = true; if (!look) finish(); }); } else { ended = true; if (!look) finish(); }
-    });
+    function start() {
+      const t = tries, failed = () => { if (t === tries && !over) gone(); };
+      v.play().catch((e) => { if (e && e.name === "NotAllowedError" && !v.muted) { v.muted = true; v.play().catch(failed); } else failed(); });
+    }
+    start();
   });
 }
 
@@ -358,9 +397,37 @@ const vm = new VM({
 });
 vm.externalTicks = true;   // the frame loop below steps the game's frames (vm.tick)
 vm.useFrameTime();         // and the story's clocks with them, a whole frame at a time (TODO items 123, 146)
+// The desktop app passes the story's lines on to text-extraction tools such as texthooker-ui (web-dev/desktop/textfeed.js), when its info
+// names a feed: each line as it is shown, fast forward included, but none of a run that passes everything at once without showing it (a
+// read scene's instant run, a load's restore: vm.fast). Nothing changes on the site, in the Android app or in an older desktop app.
+// Its info also says whether it can show Discord Rich Presence (presence.js): the switch on Config -> Controls -> Desktop is
+// there only then, and the page keeps the play time for it even while the switch is off.
+HOST?.call("info").then((info) => {
+  if (info?.text) text.onLine = (line) => { if (!vm.fast) HOST.call("text", { line }).catch(() => {}); };
+  presenceAvailable = !!info?.presence;
+  if (presenceAvailable) {
+    presence = createPresence({ vm });
+    presence.setEnabled(!!settings.discordPresence);
+  }
+}).catch(() => {});
 // What is read before it is asked for (preload.js): the start-up list from the first page on, and what the script is coming to.
 const preload = new Preloader({ vm, gfx, audio });
 vm.ahead = (script, pc) => preload.ahead(script, pc);
+// A scene's pictures are all read before it starts (vm.js sceneReady, preload.js scene). While the story stands still for that, or for any
+// picture, longer than a moment, the game's own "Loading" window says so, with how far along a scene is. It takes no keys: nothing is asked.
+vm.scene = (script, pc) => preload.scene(script, pc);
+const HOLD_NOTE = 400;   // ms a wait may last unannounced: what the machine has already takes less
+let holdTimer = null, holdNote = null;
+vm.onHold = (on) => {
+  clearTimeout(holdTimer);
+  holdTimer = null;
+  if (!on) { holdNote?.close(); holdNote = null; return; }
+  holdTimer = setTimeout(() => {
+    const word = vm.system?.messages?.["184"] || "Loading";
+    const text = () => { const p = preload.sceneProgress(); return p === null ? word : `${word}  ${Math.floor(p * 100)}%`; };
+    holdNote = ui.notify(text(), { held: true, passive: true, live: text });
+  }, HOLD_NOTE);
+};
 
 // XSTP .. XRSM: no skipping, auto mode, menus or rewinding, and the screen kept awake (native 0x40b70 calls
 // nn::oe::SetUserInactivityDetectionTimeExtended(true)). 0x40b70 keeps the skip toggle and auto (0xae0660 / 0xae0650)
@@ -389,6 +456,10 @@ let lastFrame = null, lastDrawn = false;
 // the scene, under the popups and the skip indicator, 0x3c510): each countdown frame sets the level to 1.5 + v / -30
 // (v the frames left after it) and shows the indicator's ">>|" (0x3b5b0(4)); it is drawn at min(level, 1) and falls
 // 0.04 a frame, so after the run the screen stays black about 12 frames and comes back over 25.
+// The port's own: it does not lift while the run still goes on or the pictures of its stop are still coming (vm.holdingFrame). The game has
+// its pictures at once and lifts the black off the finished stop; here they take as long as the device needs, and the black lifting on its
+// own count showed the frame from before the run, or one half made, until they were in (2026-11-21). Not over a movie the run stopped at
+// (TOMP): the pictures still coming are under the movie, which is not kept waiting for them.
 let skipBlack = 0;
 function countdownFrame(v) {
   skipBlack = 1.5 + v / -30;
@@ -405,7 +476,7 @@ function drawSkipBlack() {
     stage.insertBefore(el, $("popup"));
   }
   el.style.opacity = String(Math.max(0, Math.min(1, skipBlack)));
-  if (skipBlack > 0) skipBlack = Math.max(0, skipBlack - 0.04);
+  if (skipBlack > 0) skipBlack = Math.max(skipBlack >= 1 && (vm.instant || vm.holdingFrame) && !moviesDone ? 1 : 0, skipBlack - 0.04);
   // the indicator goes back to what the skip toggle shows once the countdown's black starts to lift
   const m = $("mode-skip");
   if (m.classList.contains("countdown") && !(skipBlack > 1)) m.className = m.dataset.before || "";
@@ -449,12 +520,14 @@ function windowPictures(tx, ty) {
 }
 
 // The game's frames in a display frame of dt: one on a 60 Hz display, one on every second frame of a 120 Hz one, two on a 30 Hz one, and
-// so on. A display frame within a quarter of a whole one counts as it. A stall gives as many as it lasted (the game's own clock takes up to
-// half a second from a frame, 0xef08c), but a gap of over a quarter of a second is the page not drawing at all (the touch layer's rotate
-// screen holds the frames), not a slow frame, and counts as one.
+// so on. A display frame within a quarter of a whole one counts as it. A stall gives as many as it lasted, up to half a second (frame: dt
+// at most 30), as the game's own clock takes up to half a second from a frame (0xef08c): the story keeps its speed and its time with the
+// sound, only fewer of its frames are seen. A gap of over a quarter of a second used to count as one frame, for the rotate screen (which
+// holds the frames); a phone too slow for a heavy scene then played it in slow motion (GitHub issue 14, 2026-11-21: Snapdragon 685 and 7s
+// Gen 4, the day-5 Vlov battle and Arcueid Lumina). The page not drawing at all now says so itself: a hidden page and the rotate screen
+// start the count again (lastFrame = null: visibilitychange, touch.resumed).
 let frameDebt = 0;
 function gameFrames(dt) {
-  if (dt > 15) { dt = 1; frameDebt = 0; }
   frameDebt += dt;
   const n = Math.floor(frameDebt + 0.25);
   frameDebt -= n;
@@ -464,6 +537,7 @@ function gameFrames(dt) {
 async function frame(real) {
   const dt = lastFrame === null ? 0 : Math.min(30, ((real - lastFrame) * 60) / 1000);
   lastFrame = real;
+  presence?.tick();
   syncFastForward();
   $("mode-skip").classList.toggle("paused", !!vm.skipPaused);   // state 5: skipping stopped at unread text (0x41944)
   vm.voiceHeldCut();   // the fast-forward key held cuts the line's voice each frame (0x802c0, N2-81)
@@ -486,6 +560,8 @@ async function frame(real) {
   }
   pollGamepads(real);
   if (!n && lastDrawn) { ui.panelTick(); requestAnimationFrame(frame); return; }
+  // where a run that passed the script at once stopped, its pictures are still coming (vm.loadDeferred): the last frame drawn stays until they are in
+  if (vm.holdingFrame && lastDrawn) { ui.panelTick(); requestAnimationFrame(frame); return; }
   lastDrawn = true;
   const now = vm.now();
   gfx.drawLayers([...vm.layers.values()], now, vm.layers);
@@ -500,19 +576,32 @@ async function frame(real) {
 }
 
 // No sound from a page nobody is looking at.
+// A browser may end a page it holds out of sight, to free memory, with no pagehide, and open it again from the start (an iPhone
+// after some minutes in the background, Chrome's tab discarding: issue 8): what pagehide saves is saved as the page goes out of
+// sight, as the apps' appSuspend does, and the decoded sounds not playing, the pictures no layer holds and the blurred copies are let go
+// (made again when next used), so that the page holds less while it waits.
+// The rotate screen gone (touch.js): the frames it held were the page not drawing, not a stall, so no catching up on them either.
+touch.resumed = () => { lastFrame = null; };
 document.addEventListener("visibilitychange", () => {
   vm.holdClocks("hidden", document.hidden);
   lastFrame = null;   // no catching up on the time the page was hidden
+  presence?.visibility(document.hidden);
+  if (document.hidden) { globalThis.appSuspend(); audio.trim(0); gfx.release(); }
+  else gfx.invalidate?.();   // back in sight: the next frame is drawn whatever it shows (the canvas may not have kept it)
+  if (document.hidden && appleTouch()) audio.stale = true;   // the first press back makes the sound again (audio.renew)
   if (!audio.ctx) return;
   if (document.hidden) audio.ctx.suspend();
   else if (!touch.held) audio.ctx.resume();   // not under the rotate screen (touch.js)
 });
 // Leaving the page while a story runs counts as leaving the story: the automatic save is made, as native makes it on
 // returning to the title (0x4cea0 -> 0x52aa0).
-addEventListener("pagehide", () => { autosave(); vm.saveRead(); vm.unlocks.save(); if (audio.ctx) audio.ctx.close(); });
+// (Not after an import, home.js: the page is loading again to read the file's saves, and what it holds of the old ones must not be written over them.)
+addEventListener("pagehide", () => { presence?.suspend(); if (!savesReplaced()) { autosave(); vm.saveRead(); vm.unlocks.save(); } if (audio.ctx) audio.ctx.close(); });
 // The Android app (web-dev/android) calls this when it goes to the background, where Android may end it without a
-// pagehide: the same saves, with the sound left open for coming back. Nothing on the web calls it.
-globalThis.appSuspend = () => { autosave(); vm.saveRead(); vm.unlocks.save(); };
+// pagehide, and the desktop app (web-dev/desktop) when its window closes: the same saves, with the sound left open for
+// coming back. Nothing on the web calls it. (Not after an import, as above: choosing the file takes the Android app to
+// the background and back.)
+globalThis.appSuspend = () => { presence?.flush(); if (!savesReplaced()) { autosave(); vm.saveRead(); vm.unlocks.save(); } };
 
 // Ordinary skipping passes only text already read; a forced skip passes everything up to the next choice.
 // The skip toggle is bit 1 of 0xae0660 (vm.skipToggle): an instant run takes the flags over until it ends (N2-208), and then what it gives back is what this sets.
@@ -886,6 +975,9 @@ let hasQuick = false;
 try { hasQuick = !!localStorage.getItem(QUICK); } catch { /* none */ }
 
 function rewind(toChoice) {
+  // Not under a movie: the story would go back to the point before it with the movie still up, every press then the movie's
+  // (passMovie), and the point's music over the movie's sound. (The quick bar does not come down there either: canPanel.)
+  if (moviesDone) return;
   if (vm.locked || !vm.canRewind(toChoice)) return;
   audio.start();
   setSkip(false);
@@ -899,11 +991,17 @@ const ui = new UI({
   vm, gfx, audio, text, keys,
   env: null,
 });
+const pad = new GamepadDriver();
+ui.pad = pad;
+pad.onModeChange = (active) => {
+  document.documentElement.dataset.input = active ? "pad" : "";
+  ui.refreshHints?.();
+};
 ui.touch = touch.on ? touch : null;   // the screens ask it for their touch layouts
 ui.env = {
   newGame, startStory, firstLaunch: () => firstLaunch, loadSave, makeSave, toTitle, flowchart, gallery, toast, settings, titleVideo, titleHold, titleMusic,
-  setSetting, autosaves, preloadGallery,
-  resetSettings: () => { settings = { ...DEFAULTS }; ui.env.settings = settings; for (const [k, v] of Object.entries(settings)) setSetting(k, v); audio.resetVolumes(); keys.reset(); },
+  setSetting, autosaves, preloadGallery, presenceAvailable: () => presenceAvailable,
+  resetSettings: () => { settings = { ...DEFAULTS }; ui.env.settings = settings; for (const [k, v] of Object.entries(settings)) setSetting(k, v); audio.resetVolumes(); keys.reset(); pad.config.reset(); ui.refreshHints?.(); },
   toggleAuto, toggleSkip, rewind,
   // the quick bar's own (ui.buildPanel): the log, hiding the text, full screen, and the system menu (row: opened on Save 0, Load 1 or Config 2)
   log: () => { if (vm.running && !vm.choosing) ui.backlog(); },
@@ -963,6 +1061,14 @@ function systemMenu(row = null) {
   setSkip(false);
   ui.system(row === null ? {} : { open: row });
 }
+// The Android app: the system menu's large pictures kept drawn by the page (ui.js picture, kept.js), read once what the story's first screens use is
+// in (or after 20 s regardless). Until then the menu draws them as before. Elsewhere nothing.
+function holdMenuPictures() {
+  if (!menuPictures.on) return;
+  let waited = 0;
+  const look = () => { if (preload.settled(RANK.story) || (waited += 500) > 20000) menuPictures.hold(); else setTimeout(look, 500); };
+  look();
+}
 const choosing = () => $("choices").style.display === "block";
 // The text and its window out of the way, to look at the picture; any click or key brings them back.
 function hideText() {
@@ -1001,7 +1107,8 @@ function enterFullscreen() {
 addEventListener("click", () => { if (!fullHeld) enterFullscreen(); }, true);
 const gameStarted = () => { fullHeld = false; enterFullscreen(); };
 
-addEventListener("pointerdown", () => audio.start(), true);
+// (on an iPhone or an iPad, the first press after the page was out of sight makes the sound again, not under the rotate screen: audio.renew)
+addEventListener("pointerdown", () => { if (audio.stale && !touch.held && !document.hidden) audio.renew(); audio.start(); }, true);
 stage.addEventListener("click", (e) => {
   audio.start();
   if (touch.storyClick(e)) return;   // touch: the tap that sent the control panel up, or one at the top strip, which brings it down
@@ -1031,7 +1138,7 @@ stage.addEventListener("auxclick", (e) => { if (e.button === 1) { e.preventDefau
 const WHEEL = { notch: 50, pause: 200, gap: 150, after: 400 };
 let choiceWheelSum = 0, wheelSum = 0, wheelAt = -Infinity, wheelUsed = false, wheelStepAt = -Infinity, wheelHold = -Infinity;
 stage.addEventListener("wheel", (e) => {
-  if (ui.choiceWheel && choosing()) {
+  if (ui.choiceWheel && choosing() && !ui.open) {   // (a screen over the choice has the wheel: the Load list scrolled, not the choice's cursor)
     choiceWheelSum += e.deltaY;
     if (Math.abs(choiceWheelSum) >= 50) { ui.choiceWheel(choiceWheelSum); choiceWheelSum = 0; }
     return;
@@ -1053,7 +1160,7 @@ stage.addEventListener("wheel", (e) => {
   const up = wheelSum < 0;
   wheelSum = 0;
   wheelUsed = true;
-  if (up) ui.backlog();
+  if (up) { if (!moviesDone) ui.backlog(); }   // (no log over a movie, as its key has it: its Quick Jump would leave the movie up over the story)
   else if (!moviesDone && !showText()) vm.press();
 }, { passive: true });
 
@@ -1090,7 +1197,8 @@ function runAction(act, e = {}) {
     case "auto": toggleAuto(); return true;
     case "rewind": if (vm.running) rewind(false); return true;
     case "log": if (vm.running && !choosing() && !moviesDone) ui.backlog(); return true;
-    case "bar": if (vm.running && !choosing()) ui.modePanel(); return true;
+    // (a press, not its repeats: held, Up brought the bar down and sent it up again twelve times a second)
+    case "bar": if (!e.repeat && vm.running && !choosing()) ui.modePanel(); return true;
     case "hide": hideText(); return true;
     case "voice": vm.replayVoice(); return true;
     case "quickSave": if (vm.running && !moviesDone && !e.repeat) ui.env.quickSave(); return true;
@@ -1116,61 +1224,44 @@ addEventListener("keydown", (e) => {
   if (act && runAction(act, e)) e.preventDefault();
 });
 addEventListener("keyup", (e) => { if (isFastKey(e)) fastForwardKey(false); });
-addEventListener("blur", () => fastForwardKey(false));   // a key let go in another window never reports it
+addEventListener("blur", () => { fastForwardKey(false); pad.releaseAll(padHandlers); });   // a key or button let go in another window never reports it
+addEventListener("keydown", (e) => { if (e.isTrusted) pad.setMode(false); }, true);
+addEventListener("pointerdown", (e) => { if (e.isTrusted) pad.setMode(false); }, true);
+addEventListener("gamepaddisconnected", () => pad.releaseAll(padHandlers));
 
 // ---- controllers ----------------------------------------------------------------------------------------------
-// A controller is a second way to play, as the game's own Controls page had it: A confirm and advance, B cancel or stop
-// skipping, Y system menu, X log, up the quick bar, down advance, R skip, L auto, ZR fast forward while held, ZL rewind.
-// The Gamepad API's standard layout numbers the face buttons by position (0 bottom = B, 1 right = A, 2 left = Y, 3 top = X
-// on a Nintendo layout). On the story screen a button runs its action; in the menus it is the menus' key; held
-// directions repeat.
-const PAD = { 1: "A", 0: "B", 2: "Y", 3: "X", 12: "Up", 13: "Down", 14: "Left", 15: "Right", 5: "R", 4: "L", 9: "Y", 6: "ZL", 7: "ZR" };
-const PAD_MENU = { A: "Enter", B: "Escape", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", L: "Tab", R: "Tab" };
-const PAD_STORY = { A: "advance", Down: "advance", Y: "menu", X: "log", Up: "bar", R: "skip", L: "auto", ZL: "rewind" };
-const padHeld = new Map();
-// repeat: a held direction's repeat (KeyboardEvent.repeat), which choices and dialogs treat differently from a press.
-function padKey(btn, down = true, repeat = false) {
-  if (btn === "ZR") { fastForwardKey(down); return; }
-  if (!down) return;
-  if (ui.open || choosing() || (ui.panelOpen && ui.panel.keyboard)) {
-    const key = PAD_MENU[btn];
-    if (key) dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: btn === "L", repeat, bubbles: true, cancelable: true }));
-    return;
-  }
-  if (btn === "B") { if (askingSkip()) passMovie(); else if (vm.skipOn) setSkip(false); return; }
-  if (PAD_STORY[btn]) runAction(PAD_STORY[btn], { repeat });
-}
-// In the menus (a screen, the quick bar or a choice up) the right stick goes with the D-pad: their direction masks
-// (0x100010 up, 0x400040 down, 0x800080 left, 0x200020 right) take the second stick's directions, set past 80 of 128
-// (0xb3a18), and the PC build feeds that stick from the pad's right stick, past its dead zone of 7849 / 32767. The left
-// stick is the first, which scrolls (flowchart.js stickY). Directions pulse as the input's repeat does: at the push,
-// after 15 frames, then every 5 (0xb3a18 with +0x3ec / +0x3e8).
-const STICK_DEAD_ZONE = 7849 / 32767, STICK_DIR = 80 / 128;
+// Full controller support through gamepad.js: auto-detects Nintendo / PlayStation / Xbox layouts (with a manual override
+// in Config -> Controls), falls back cleanly for non-standard mappings, dispatches both keydown and keyup in menus so
+// sliders and viewers never stick, and maps left + right sticks in menus (with left stick reserved for scrolling in
+// Config/Flowchart and smooth pan/zoom in the CG viewer).
+const padHandlers = {
+  fastForward: fastForwardKey,
+  wakeAudio: () => audio.start(),
+  keyDown: (spec, repeat) => dispatchEvent(new KeyboardEvent("keydown", { key: spec.key, shiftKey: !!spec.shiftKey, repeat: !!repeat, bubbles: true, cancelable: true })),
+  keyUp: (spec) => dispatchEvent(new KeyboardEvent("keyup", { key: spec.key, shiftKey: !!spec.shiftKey, bubbles: true, cancelable: true })),
+  cancelStory: () => { if (showText()) return; if (askingSkip()) passMovie(); else if (vm.skipOn) setSkip(false); },
+  runAction,
+};
 function pollGamepads(now) {
-  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-  const pressed = new Set();
-  const menus = ui.open || ui.panelOpen || choosing();
-  for (const pad of pads) {
-    if (!pad || pad.mapping !== "standard") continue;
-    pad.buttons.forEach((b, i) => { if (b.pressed && PAD[i]) pressed.add(i); });
-    if (!menus) continue;
-    const ax = (k) => { const v = pad.axes?.[k] ?? 0; return Math.abs(v) < STICK_DEAD_ZONE ? 0 : v; };
-    if (ax(3) < -STICK_DIR) pressed.add(12);
-    if (ax(3) > STICK_DIR) pressed.add(13);
-    if (ax(2) < -STICK_DIR) pressed.add(14);
-    if (ax(2) > STICK_DIR) pressed.add(15);
-  }
-  for (const i of pressed) {
-    const h = padHeld.get(i);
-    const dir = i >= 12 && i <= 15;
-    if (!h) { padHeld.set(i, { next: now + (dir ? 250 : 400) }); audio.start(); padKey(PAD[i]); }
-    else if (dir || i === 6) { if (now >= h.next) { h.next = now + (i === 6 ? 250 : 1000 / 12); padKey(PAD[i], true, true); } }
-  }
-  for (const i of [...padHeld.keys()]) if (!pressed.has(i)) { padHeld.delete(i); padKey(PAD[i], false); }
+  const panelKeyMode = !ui.open && ui.panelOpen && !!ui.panel.keyboard;
+  const inChoice = !ui.open && choosing();
+  const menus = ui.open || inChoice || panelKeyMode;
+  const screen = ui.open ? ui.screen : null;
+  pad.poll(now, {
+    ...padHandlers,
+    menus,
+    panelOpen: panelKeyMode,
+    choosing: inChoice,
+    binding: !!ui.binding,
+    screen,
+    leftStickScrolls: screen === "config" || screen === "flowchart",
+    analogViewer: !!ui.analogViewer,
+    voiceKey: keys.keys("voice")[0] || "V",
+  });
 }
 
 // What a finger does on the story's screen goes through the same actions (touch.js).
-touch.bind({ ui, vm, audio, act: { fast: fastForwardKey, log: () => ui.backlog(), hide: hideText, choosing, movie: () => !!moviesDone, refit: fitStage } });
+touch.bind({ ui, vm, audio, act: { fast: fastForwardKey, log: () => { if (!moviesDone) ui.backlog(); }, hide: hideText, choosing, movie: () => !!moviesDone, refit: fitStage } });
 
 // After START on the first page: the game's own "Loading" window, with how far along it is, until what the next screen and the story's first
 // screen use has been read (preload.js: the start-up list's first two ranks, which have the first voices, sounds and pictures) and the movie
@@ -1193,6 +1284,13 @@ async function loadingScreen() {
   await new Promise((done) => setTimeout(done, LOADING.out));   // the window's own way out (0.07 a frame)
 }
 
+// Where the browser refuses the game's sound (formats.js: WebKit before 18.4 has no Ogg) the game says so in its own notice window, once a visit, before
+// its title: otherwise it plays on in silence and the player looks for a volume that is off. Not where a sound of the game's has decoded, nor with ?mute.
+async function soundNotice() {
+  if (audio.muted || (await soundPlays()) || audio.decoded) return;
+  await ui.notify(tr(mediaLine("note")), { centred: true });
+}
+
 // ---- start ----------------------------------------------------------------------------------------------------
 (async () => {
   await vm.init();
@@ -1204,29 +1302,38 @@ async function loadingScreen() {
   text.pageCounter = () => [vm.getVar("F822"), vm.getVar("F823")];
   window.ui = ui;
   window.keys = keys;
+  window.pad = pad;
   requestAnimationFrame(frame);
   // Letters drawn on a canvas (the plates, the config's words, the Audio Track label) take whatever face is ready when they are drawn and are not
   // drawn again: where the system has none of a stack's fonts, its bundled backup (style.css) is fetched first. A system that has them asks for
   // nothing; 3 s at most, then the canvases draw with what there is.
   const wanted = CANVAS_FONTS.filter((f) => !f.system.some(installedFont)).map((f) => f.backup);
+  // Japanese and Chinese: the game's own text face (style.css html.ja, html.zh), fetched before the first line is set so that no letter is drawn in another
+  if (ORIG) wanted.push(fontsFor(LANG).story[0]);
+  if (RU) wanted.push('44px "Russian Story"');   // (Russian's story face, style.css html[lang="ru"])
   await Promise.race([Promise.all(wanted.map((f) => document.fonts?.load?.(f)?.catch(() => {}))), new Promise((r) => setTimeout(r, 3000))]);
   // The quick bar's art is made here, on the black before the first screen, so that its first opening looks like every other.
   ui.buildPanel();
-  relettered().then((art) => { ui.confArt = art; });   // the System page's words at one size (confart.js), ready before the config is first opened
+  // the System page's words at one size (confart.js), ready before the config is first opened: the translation's art only (the original's pictures keep
+  // their words as they were drawn)
+  // (nor Russian's and Portuguese's: their translators drew the config's pictures again, words and all)
+  if (!ORIG && !RU && !PT) relettered().then((art) => { ui.confArt = art; });
   await ui.panel.ready;
   const q = new URLSearchParams(location.search);
   const firstVisit = welcomeDue(q);   // (marked as made once the first screens have loaded, below)
   if (q.has("mute")) audio.muted = true;   // for testing: no sound at all
   // From here on, while the first page is read (or the logo plays), what comes after it is fetched, the most pressing first: the opening or the title, the
   // story's screen, the menus, the gallery.
-  preload.startup({ firstLaunch, stage: firstLaunch ? 0 : titleNext(), scene: q.has("script") });
+  preload.startup({ firstLaunch, stage: firstLaunch ? 0 : titleNext(), scene: q.has("script") || q.has("resume") });
   window.preload = preload;
   // The opening page (home.js): About, GitHub, the downloads, and PLAY ONLINE, whose press is the click the browser wants before it will play sound.
   if (homeDue(q)) await openHome(ui, { started: gameStarted });
+  holdMenuPictures();
   homeUp = false;
   touch.reorient?.();   // the game's own stage again, and in portrait the rotate screen
   fitStage();
   if (firstVisit) { await loadingScreen(); markWelcomed(); }   // ... and what the first screens use is waited for, under the game's "Loading"
+  await soundNotice();
   if (q.has("script")) {
     const name = q.get("script");
     const i = Number.isNaN(Number(name)) ? vm.index.names.indexOf(name) : Number(name);

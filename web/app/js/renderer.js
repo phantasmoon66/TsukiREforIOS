@@ -1,11 +1,50 @@
 // renderer.js - the game's picture with WebGL2: layers with zoom, rotation, alpha, blend modes and blur; crossfades.
 // Screen: 1920 x 1080. Script coordinates are 480 x 272 from the top left (4 and 1080/272 pixels per unit).
 // The game's logical screen is 1280 wide: a stored image is drawn at 1.5 screen pixels per stored pixel, times its zoom.
-import { layerState } from "./animation.js";
+import { layerState, Value } from "./animation.js";
 import { clipShift, hazeConstants, impactPixels, layerShiftPixels } from "./effects.js";
-import { place, clipGeometry, panelRuns, groupModes, plainGroups, groupCoverage, groupNeedsBuffer, groupOpacity, groupRelative, blurSigma } from "./transform.js";
-import { grainSample, linesSample, splitSample } from "./screenfx.js";
+import { place, clipGeometry, panelRuns, groupModes, plainGroups, groupCoverage, groupNeedsBuffer, groupOpacity, groupRelative, blurSigma, blurName } from "./transform.js";
+import { grainSample, linesDone, linesSample, splitDone, splitSample } from "./screenfx.js";
+import { asset } from "./lang.js";
+import { appleTouch } from "./touch.js";
+import { Shrinker } from "./shrink.js";
+import { MEMORY } from "./memory.js";
 const F = 1.5;
+// What an iPhone or an iPad is spared (memory.js). queue: the pictures being decoded at once take at most QUEUE_ROOM as textures, so a large
+// one is decoded alone and several small ones together: the scene of issue 16 (05_01_CIEL05_3E) shows three sprites of 5000 x 5482, 105 MiB
+// each, within 125 commands, and with eight read ahead at once the pictures on their way to the GPU took the page up by 200 to 270 MB at
+// that point, each time (iOS 18.5 Simulator; decoded one at a time, the jump was gone). count: a target a frame has not drawn through for TARGET_IDLE ms is let go (each is 7.9 MiB, made again when
+// next needed: a new target is empty, as a cleared one is).
+const QUEUE_ROOM = 48 * 1024 * 1024;
+const TARGET_IDLE = 2000;
+const IDLE_TARGETS = ["panelTarget", "groupTarget", "groupCopy", "ownerTarget", "fadeBuffer"];
+const MIN_TEXTURES = 192 * 1024 * 1024;   // the least the picture textures are cut back to when the GPU runs out of room (upload)
+// How much of the pictures' textures is kept, in bytes: 1400 MB, 700 MB where the device says it has 4 GB, 400 MB where it says 2 GB or less
+// or where its GPU takes no texture over 4096 on a side, the mark of a small one. An iPhone or an iPad says neither (Safari has no
+// deviceMemory, and its limit is a desktop's), and its browsers end a page that takes much, reloading it: counted as a desktop it kept
+// 1400 MB of pictures (issue 8). It is given the least.
+// On Android the 4096 limit is not the GPU's: Chrome and the WebView give it to every device before Android 14 and 8192 to the rest, whatever
+// the hardware (Chromium's gpu_driver_bug_list.json, entries 147 and 456), so a phone with 12 GB on Android 13 was kept to 400 MB, and the
+// heaviest scenes had their pictures decoded again and again (05_00_ARC05_9_2B: 49 to 70 times in 150 s, against one at 1400 MB). There
+// the device's memory alone decides, where the browser says it (Firefox does not: the limit it gives is the GPU's own).
+// An Android phone or tablet keeps at most PHONE_PICTURES (the app's WebView too). deviceMemory goes no higher than 8, so a phone with 8 GB or
+// 12 GB counted as a desktop and kept 1400 MB, and the textures are kept until they reach the budget, not let go as a scene ends: after enough
+// play the page holds that much whatever the scene needs. Replayed over the 549 scripts with the look-ahead (2026-11-21), the pictures decoded a
+// second time within one script: 56 at 1400 MB, 217 at 1000, 413 at 800, 599 at 700, 3253 at 400; those on screen at once take up to 412 MB.
+export const PHONE_PICTURES = 1000;
+// An iPhone or an iPad keeps its 400 MB after GitHub issue 16 too. 320 was built and measured (2026-11-22, a WKWebView on a Mac, reading pace
+// through 05_01_CIEL05_3E): the page 86 MB lower, but the story waiting for a picture 49 times instead of 21 and, replayed over the 549
+// scripts, 5,089 pictures decoded a second time within a script instead of 2,272: the scene shows up to 337 MB at once, and a limit under
+// what is on screen only turns pictures over. The other parts of memory.js took 120 MB off with no more waits; this one was taken out.
+export function pictureBudget(maxSide, win = globalThis) {
+  const n = win.navigator;
+  const memory = n?.deviceMemory || (appleTouch(win) ? 2 : 8);
+  const android = /Android/.test(n?.userAgent || "");
+  const capped = !!n?.deviceMemory && android && maxSide === 4096;   // (the browser's limit, not the GPU's)
+  const small = maxSide <= 4096 && !capped;
+  const mb = small || memory <= 2 ? 400 : memory <= 4 ? 700 : 1400;
+  return (android ? Math.min(mb, PHONE_PICTURES) : mb) * 1024 * 1024;
+}
 // STBR's number -> the shader that draws the layer, as positions in the engine's shader table (0x264668). The draw
 // (0x89ad0) looks the number up in 0x34dd70 (the identity for 0-39) and maps it with 0xa2790 to a shader; shaders of
 // type 7 (0xa27c0) composite the layer over a copy of the screen. 0 draws normally; 2 and 3 are fixed-function draws.
@@ -35,6 +74,45 @@ export function menuBlurAlpha(frame) {
   return frame < 2 ? 0 : Math.trunc(Math.min(1, 0.001 + frame / 12) * 255) / 255;
 }
 
+// A frame is not drawn again when nothing it is drawn from has changed since the last one drawn (drawLayers: frameKey; present: its own key):
+// the scene buffer keeps the last scene and the canvas what it shows (preserveDrawingBuffer). A visual novel shows the same picture most of the
+// time: while reading 01_00_ARC01_1_2 (Ciel's train), 80 to 100 % of the frames drawn were the frame before, all of them redrawn 60 times a
+// second, so a phone's GPU never rested (2026-11-21: an OPPO Find X8 lagged from Ciel's train on and stayed so, as a phone does once it is
+// hot). Whatever changes by the frame's own time keeps every frame drawn: film grain, a haze, the speed lines, the split, a transition.
+// A drawing is made at least every STALE_MS all the same (real time).
+const STALE_MS = 2000;
+const texIds = new WeakMap();
+let texNext = 1;
+export function texId(t) {
+  if (!t) return 0;
+  let n = texIds.get(t);
+  if (!n) { n = texNext++; texIds.set(t, n); }
+  return n;
+}
+// What a layer, its state or its place is, as text: every value it carries (a view's own and its layer's), a texture as its number, another
+// layer met inside it (a panel's owner, a parent) as its number; its tweens (Value) and its track are left out, their values this frame
+// being in its state.
+export function keyOf(v, seen = new Set(), depth = 0) {
+  if (v === null || v === undefined) return "-";
+  const t = typeof v;
+  if (t === "number" || t === "string" || t === "boolean") return String(v);
+  if (t !== "object") return "";
+  if (v instanceof Value || v instanceof Promise) return "";
+  if (Array.isArray(v) || ArrayBuffer.isView(v)) return "[" + Array.from(v, (x) => keyOf(x, seen, depth + 1)).join(",") + "]";
+  if (depth > 0 && "id" in v && "image" in v) return "L" + v.id;
+  if (seen.has(v)) return "^";
+  seen.add(v);
+  let s = "{";
+  for (const k in v) {
+    if (k === "promise" || k === "motion") continue;
+    if (k === "ready") { s += "r" + texId(v.ready?.tex) + ";"; continue; }
+    const x = v[k];
+    if (typeof x === "function") continue;
+    s += k + ":" + keyOf(x, seen, depth + 1) + ";";
+  }
+  return s + "}";
+}
+
 // Whether a placed layer is drawn: z 1 or more (0x3bba0: cmp w8, #1; b.lt), its picture loaded, some alpha.
 // What a motion wrote this frame over the layer, as a view of it (Object.create keeps every other property the
 // layer's own); the layer itself when the motion writes none of these.
@@ -61,7 +139,7 @@ export function maskOwner(l, byId) {
 }
 
 export function drawn(l, at) {
-  return l.z >= 1 && !!l.ready && !!at && at.alpha > 0.001;
+  return l.z >= 1 && !!l.ready?.tex && !!at && at.alpha > 0.001;
 }
 
 // STZ4's eighth argument: the layer's matrix (column-major, unit square to screen pixels) stretched by [kx, ky] along
@@ -597,25 +675,58 @@ export class Renderer {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
     if (!gl) throw new Error("WebGL2 is not available");
     this.gl = gl;
+    this.setup();
+    this.menu = null;         // the system menu's blurred background (setMenuBlur)
+    this.groupState = { first: true, shader: 0, opacity: 0, stored: 0, mask: 1, lastMask: 1 };   // the group machine (drawTangled)
+    this.windowPics = [];     // the text window's pictures this frame (main.js): { path, full | x, y, alpha, dx, dy }
+    this.windowReady = false; // they are all loaded, so the canvas draws the window and the page's own element stays hidden
+    this.ui = new Map();      // interface art used by the renderer: path -> {tex} once loaded
+    this.split = null;        // FADE 40
+    this.lines = null;        // FCLN
+    this.tex = new Map();     // name -> {tex, w, h, used, promise}
+    // The browser may take the context away: on an iPhone, when the system ends Safari's GPU process for its memory (as it does to a
+    // page waiting in the background), every texture and target is gone and the story went on in black, the text alone, until the page
+    // was opened again (issue 8: "freeze" after coming back). Asked for again (preventDefault), WebKit gives a new one at once (55 ms in
+    // the simulator), and everything is made again in it (restore).
+    canvas.addEventListener?.("webglcontextlost", (e) => e.preventDefault());
+    canvas.addEventListener?.("webglcontextrestored", () => this.restore());
+    this.bytes = 0;
+    this.files = new Map();   // name -> { read, done }: the pictures' files kept as they came (file)
+    // What the GPU takes: the longest side of a texture, and how much of them is kept (evict: pictureBudget), which upload lowers again
+    // when the GPU has none left.
+    this.maxSide = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+    this.limit = pictureBudget(this.maxSide);
+    this.blurCache = new Map();
+    this.blurRefused = new Set();   // blurred copies the GPU would not hold: drawn sharp (blurred)
+    this.blurBytes = 0;             // what the blurred copies take (blurred: a share of limit)
+    // memory.js: the parts this device takes (a copy: the tests switch them), and their state
+    this.plan = { ...MEMORY };
+    this.queueRoom = QUEUE_ROOM;
+    this.decoding = 0;              // bytes of the pictures being decoded now (turn)
+    this.waiting = [];              // those waiting their turn: { key, bytes, ahead, go, n }
+    this.turns = 0;
+    this.frameNo = 0;               // counts the frames drawn (blurred: which copies the last one showed)
+    this.targetUsed = new Map();    // target name -> the real time a frame last drew through it (lazy, tidyTargets)
+    this.waits = { n: 0, ms: 0, max: 0 };   // the story's own waits for a picture that was not ready (memStats)
+    this.fade = null;
+    this.shake = null;
+  }
+
+  // The context's own objects: the programs, the quad, and the targets every frame draws through.
+  setup() {
+    const gl = this.gl;
     this.layerProg = compile(gl, VS, FS_LAYER);
     this.copyProg = compile(gl, VS, FS_COPY);
     this.fadeProg = compile(gl, VS, FS_FADE);
     this.displayProg = compile(gl, VS, FS_DISPLAY);
     this.blurProg = compile(gl, VS, FS_BLUR);
     this.gaussProg = compile(gl, VS, FS_GAUSS);
-    this.menu = null;         // the system menu's blurred background (setMenuBlur)
     this.frameProg = compile(gl, VS, FS_FRAME);
     this.groupEdgeProg = compile(gl, VS, FS_GROUP_EDGE);
-    this.groupState = { first: true, shader: 0, opacity: 0, stored: 0, mask: 1, lastMask: 1 };   // the group machine (drawTangled)
     this.splitProg = compile(gl, VS, FS_SPLIT);
     this.lineProg = compile(gl, VS, FS_LINE);
     this.windowProg = compile(gl, VS, FS_WINDOW);
-    this.windowPics = [];     // the text window's pictures this frame (main.js): { path, full | x, y, alpha, dx, dy }
-    this.windowReady = false; // they are all loaded, so the canvas draws the window and the page's own element stays hidden
     this.post = this.target(1920, 1080);
-    this.ui = new Map();      // interface art used by the renderer: path -> {tex} once loaded
-    this.split = null;        // FADE 40
-    this.lines = null;        // FCLN
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     const b = gl.createBuffer();
@@ -627,11 +738,113 @@ export class Renderer {
     this.scene = this.target(1920, 1080);
     this.prev = this.target(1920, 1080);
     this.backTex = this.target(1920, 1080);
-    this.tex = new Map();     // name -> {tex, w, h, used, promise}
+  }
+
+  // A new context after the old one was lost: the programs and targets made again (those made when first needed, when next needed), the
+  // pictures layers hold uploaded again into the same entries (a layer keeps its entry: vm.js setImage), the others, the blurred copies
+  // and the interface art let go to be loaded when next asked for. What was drawn before is gone: a frozen menu backdrop is made again
+  // from the frame as it is now.
+  restore() {
+    this.setup();
+    this.invalidate();
+    for (const k of ["panelTarget", "groupTarget", "groupCopy", "ownerTarget", "menuA", "menuB", "displayTarget", "fadeBuffer", "blank"]) this[k] = null;
+    this.blurCache.clear();
+    this.blurRefused.clear();
+    this.blurBytes = 0;
+    this.ui.clear();
+    this.windowReady = false;
+    if (this.menu) this.menu.ready = false;
+    this.groupState.first = true;
+    const live = this.liveNames(), back = [];
     this.bytes = 0;
-    this.blurCache = new Map();
-    this.fade = null;
-    this.shake = null;
+    this.targetUsed?.clear();
+    // (the loads begun in the old context see this and make nothing: load)
+    const gen = (this.gen = (this.gen || 0) + 1);
+    // (and those that stood waiting for this context go on: back)
+    const told = this.backDone;
+    this.backWait = this.backDone = null;
+    told?.();
+    for (const [key, e] of [...this.tex]) {
+      e.tex = null;
+      e.extra = 0;
+      if (!live.has(key)) { this.tex.delete(key); continue; }
+      const mine = () => this.gen === gen && this.tex.get(key) === e;
+      e.promise = (async () => {
+        const blob = await this.file(key), done = await this.turn(key, false);
+        try {
+          if (!(await this.uploadOrWait(e, blob, key, mine))) return this.tex.get(key) === e && this.gen !== gen ? e.promise : e;
+          // (a picture whose first load the loss cut short never had its size: it would be drawn 0 wide)
+          if (e.nw === undefined) this.sized(e, key);
+          this.bytes += e.w * e.h * 4;
+        } finally { done(); }
+        return e;
+      })();
+      e.promise.catch(() => { if (this.tex.get(key) === e) this.tex.delete(key); });
+      back.push(e.promise);
+    }
+    // a menu open meanwhile froze the frame as it was while they came back: frozen again once they are all there
+    return Promise.allSettled(back).then(() => { if (this.menu) this.menu.ready = false; });
+  }
+
+  // Resolves when a lost context has been made again (restore has begun, and has taken over the entries layers hold).
+  back() { return (this.backWait ||= new Promise((res) => { this.backDone = res; })); }
+
+  // An entry's texture made from its file, for load and restore. True when this call made it; false when it is no longer this call's
+  // to make (mine) or the context is lost: lost before the upload or during it, the call waits for the context to be made again and
+  // makes nothing, restore taking the entry over with a load of its own if a layer holds it. A loss used to fail the load ("no room
+  // for image"), which dropped the entry before restore could see it, and the layer that asked stayed without its picture.
+  async uploadOrWait(e, blob, key, mine) {
+    if (this.gl.isContextLost()) { await this.back(); return false; }
+    try { return mine() && (await this.upload(e, blob, key, mine)) !== false; }
+    catch (err) {
+      if (!this.gl.isContextLost()) throw err;
+      await this.back();
+      return false;
+    }
+  }
+
+  // A picture's size as the game lays it out: the image table's, else its texture's own.
+  sized(e, key) {
+    const info = this.images ? this.images[key] : null;
+    e.nw = info ? info[0] : e.w;
+    e.nh = info ? info[1] : e.h;
+  }
+
+  // The pictures layers hold (on screen, staged, left behind by a commit: vm.js inUse) and the rule picture a transition goes through.
+  liveNames() {
+    const live = new Set();
+    for (const l of this.inUse?.() || this.liveLayers || []) {
+      if (l.image) live.add(l.image.toUpperCase());
+      if (l.rule?.name) live.add(l.rule.name);
+    }
+    if (this.ruleSlot) live.add(this.ruleSlot);
+    return live;
+  }
+
+  // The page out of sight (main.js): the pictures no layer holds and every blurred copy go, to be made again when next drawn, so that the
+  // page holds less while it waits (an iPhone ends what holds much).
+  release() {
+    if (this.gl.isContextLost()) return;
+    this.dropBlurred(0, 0);
+    this.evict(true);
+  }
+
+  // Lets the blurred copies go, the least recently drawn first, until they take no more than `room` bytes. Copies drawn within the last
+  // `fresh` ms stay (they are on screen and would be made again on the next frame); 0: none stays.
+  // Where the copies are counted (memory.js count) the ones that stay are those the frame being drawn and the last one drawn used, which is
+  // what is on screen: by the clock, fast forward and quick cuts kept every copy of the last half second, and the copies passed their
+  // share (147 MB against 100 under fast forward in 14_01B_01_CIEL14B_1D, iOS 18.5 Simulator, 2026-11-22).
+  dropBlurred(room = 0, fresh = 500) {
+    if (!this.blurCache?.size) return;
+    const now = performance.now(), byFrame = this.plan?.count;
+    const old = [...this.blurCache.entries()].sort((x, y) => x[1].used - y[1].used);
+    for (const [key, c] of old) {
+      if (this.blurBytes <= room) break;
+      if (fresh > 0 && (byFrame ? (this.frameNo || 0) - (c.frame ?? -9) <= 1 : now - c.used < fresh)) continue;
+      this.freeTarget(c.target);
+      this.blurBytes -= c.bytes || 0;
+      this.blurCache.delete(key);
+    }
   }
 
   target(w, h) {
@@ -646,61 +859,240 @@ export class Renderer {
     return { tex, fbo, w, h };
   }
 
+  // A target that may be refused (blurred): null when the GPU turned it down, as an empty texture would draw as black.
+  checkedTarget(w, h) {
+    const gl = this.gl;
+    if (w > this.maxSide || h > this.maxSide || gl.isContextLost()) return null;
+    while (gl.getError() !== gl.NO_ERROR) { /* what went wrong before this is not this target's */ }
+    const t = this.target(w, h);
+    if (gl.getError() === gl.NO_ERROR && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) return t;
+    this.freeTarget(t);
+    return null;
+  }
+
   freeTarget(t) {
     this.gl.deleteTexture(t.tex);
     this.gl.deleteFramebuffer(t.fbo);
   }
 
-  // A picture of the game, as a texture. Resolves when it can be drawn.
-  load(name) {
+  // A picture's file as it came. The ones a scene's start has read (preload.js scene: `keep`) stay until keepFiles lets them go, so that the
+  // story does not ask for them again as it comes to them; a file that is not there fails with `missing` set, any other failure may be tried again.
+  file(key, keep = false) {
+    const hit = this.files.get(key);
+    if (hit) return hit.read;
+    const entry = { done: false };
+    entry.read = (async () => {
+      const res = await fetch(asset(`/assets/img/${encodeURIComponent(key)}.avif`));
+      if (!res.ok) throw Object.assign(new Error(`no image ${key}`), { missing: true });
+      const blob = await res.blob();
+      entry.done = true;
+      return blob;
+    })();
+    if (keep) {
+      this.files.set(key, entry);
+      entry.read.catch(() => { if (this.files.get(key) === entry) this.files.delete(key); });
+    }
+    return entry.read;
+  }
+  hasFile(key) { return !!this.files.get(key)?.done; }
+  keepFiles(keys) { for (const k of [...this.files.keys()]) if (!keys.has(k)) this.files.delete(k); }
+
+  // A picture of the game, as a texture. Resolves when it can be drawn. ahead: asked for by the look-ahead (preload.js), not by the story
+  // itself, which is what every other caller is: the story's own go first (turn).
+  load(name, ahead = false) {
     const key = name.toUpperCase();
     const hit = this.tex.get(key);
     if (hit) {
       hit.used = performance.now();
+      // (the entry says so itself: its file may still be on its way, with nothing waiting a turn yet for hurry to move up)
+      if (!ahead) { hit.ahead = false; this.hurry(key); if (!hit.tex) this.timeWait(hit.promise); }
       return hit.promise;
     }
-    const e = { used: performance.now(), tex: null, w: 0, h: 0 };
+    const e = { used: performance.now(), tex: null, w: 0, h: 0, ahead: !!ahead };
+    // Still this load's to finish: the context has not been lost since it began (restore takes over the entries layers hold, with a
+    // load of its own, and lets the others go), and the entry is still the picture's. One that is not makes no texture and counts
+    // nothing: it would be a texture no entry holds, counted for good.
+    const gen = this.gen || 0, mine = () => (this.gen || 0) === gen && this.tex.get(key) === e;
     e.promise = (async () => {
-      const res = await fetch(`/assets/img/${encodeURIComponent(key)}.avif`);
-      if (!res.ok) throw new Error(`no image ${key}`);
-      const bmp = await createImageBitmap(await res.blob(), { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" });
-      const gl = this.gl;
-      e.tex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, e.tex);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
-      // The game's pictures have no mipmaps: a picture drawn smaller than it is stored is sampled bilinearly from the full
-      // picture, so it stays crisp (IMG2472 at a quarter of its size on a native frame: the same gradient energy as this,
-      // where mipmaps gave 60% of it).
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      const info = this.images ? this.images[key] : null;
-      e.w = bmp.width;
-      e.h = bmp.height;
-      e.nw = info ? info[0] : bmp.width;
-      e.nh = info ? info[1] : bmp.height;
-      bmp.close();
-      this.bytes += e.w * e.h * 4;
+      const blob = await this.file(key), done = await this.turn(key, e.ahead);
+      try {
+        if (!(await this.uploadOrWait(e, blob, key, mine))) return (this.gen || 0) !== gen && this.tex.get(key) === e ? e.promise : e;
+        this.sized(e, key);
+        this.bytes += e.w * e.h * 4;
+      } finally { done(); }
       this.evict();
       return e;
     })();
-    e.promise.catch(() => this.tex.delete(key));
+    e.promise.catch(() => { if (this.tex.get(key) === e) this.tex.delete(key); });
     this.tex.set(key, e);
+    if (!ahead) this.timeWait(e.promise);
     return e.promise;
   }
 
-  evict(keep) {
-    const limit = 1400 * 1024 * 1024;
-    if (this.bytes < limit) return;
-    const live = new Set();
-    for (const l of this.liveLayers || []) if (l.image) live.add(l.image.toUpperCase());
-    const all = [...this.tex.entries()].filter(([k, v]) => v.tex && !live.has(k)).sort((a, b) => a[1].used - b[1].used);
-    for (const [k, v] of all) {
-      if (this.bytes < limit * 0.8) break;
+  // How long the story waited for a picture it asked for itself (memStats: the same on every device, for comparing).
+  timeWait(promise) {
+    const t0 = performance.now(), w = (this.waits ||= { n: 0, ms: 0, max: 0 });
+    const end = () => { const ms = performance.now() - t0; w.n++; w.ms += ms; if (ms > w.max) w.max = ms; };
+    promise.then(end, end);
+  }
+
+  // ---- one large picture at a time (memory.js queue) ------------------------------------------------------------
+  // What a picture will take as a texture, known before it is decoded (images.json has its size; upload makes one over the GPU's limit smaller).
+  sizeOf(key) {
+    const info = this.images?.[key];
+    if (!info) return 0;
+    const by = Math.max(1, info[0] / this.maxSide, info[1] / this.maxSide);
+    return Math.max(1, Math.floor(info[0] / by)) * Math.max(1, Math.floor(info[1] / by)) * 4;
+  }
+
+  // A picture's turn to be decoded. Resolves with what to call once it is a texture and counted (or has failed). Without the queue every
+  // picture goes at once, as before. With it: the story's own before those read ahead, each kind in the order asked; one goes when nothing
+  // is being decoded or when it fits in queueRoom with those that are, so a large picture is alone and never left waiting by smaller ones
+  // asked after it; and before it goes, the pictures used longest ago are let go to make its room (makeRoom), where they used to go only
+  // once the new one was in, the page holding both meanwhile.
+  turn(key, ahead) {
+    if (!this.plan?.queue) return Promise.resolve(() => {});
+    return new Promise((go) => {
+      (this.waiting ||= []).push({ key, bytes: this.sizeOf(key), ahead: !!ahead, go, n: (this.turns = (this.turns || 0) + 1) });
+      this.pumpTurns();
+    });
+  }
+  pumpTurns() {
+    for (;;) {
+      let next = null;
+      for (const w of this.waiting || []) if (!next || (w.ahead !== next.ahead ? !w.ahead : w.n < next.n)) next = w;
+      const busy = this.decoding || 0;
+      if (!next || (busy > 0 && busy + next.bytes > (this.queueRoom ?? QUEUE_ROOM))) return;
+      this.waiting.splice(this.waiting.indexOf(next), 1);
+      this.decoding = busy + next.bytes;
+      this.makeRoom();
+      let done = false;
+      const bytes = next.bytes;
+      next.go(() => { if (done) return; done = true; this.decoding -= bytes; this.pumpTurns(); });
+    }
+  }
+  // The story has come to a picture the look-ahead had asked for: it waits with the story's own from now on.
+  hurry(key) {
+    let moved = false;
+    for (const w of this.waiting || []) if (w.key === key && w.ahead) { w.ahead = false; moved = true; }
+    if (moved) this.pumpTurns();
+  }
+  // Room for the pictures being decoded, before they come.
+  makeRoom() {
+    if (this.bytes + this.decoding < this.limit) return;
+    this.evict(false, this.decoding);
+    this.gl.flush?.();   // (the deleted textures' memory is the GPU's to give back: said now, not when the next frame is drawn)
+  }
+
+  // ---- the targets a frame draws through (memory.js count) ------------------------------------------------------
+  // One of the targets made when first needed, and when it was last drawn through.
+  lazy(name) {
+    if (!this[name]) this[name] = this.target(1920, 1080);
+    (this.targetUsed ||= new Map()).set(name, performance.now());
+    return this[name];
+  }
+  // Those no frame has drawn through for a while are let go, and the menu's pair once no menu is up. Each is filled anew every time it is
+  // drawn through (cleared, or written over whole), so one made again when next needed draws the same.
+  tidyTargets(real = performance.now()) {
+    if (!this.plan?.count || this.gl.isContextLost()) return;
+    for (const name of IDLE_TARGETS) {
+      const t = this[name];
+      if (!t || real - (this.targetUsed?.get(name) ?? real) < TARGET_IDLE) continue;
+      // (the group's target is cleared by the first layer of a group, and only by it: one a group is still adding to stays)
+      if (name === "groupTarget" && !this.groupState.first) continue;
+      if (this.drawFbo === t.fbo) this.drawFbo = this.scene.fbo;
+      this.freeTarget(t);
+      this[name] = null;
+    }
+    if (!this.menu && this.menuA) {
+      this.freeTarget(this.menuA);
+      this.freeTarget(this.menuB);
+      this.menuA = this.menuB = null;
+    }
+  }
+
+  // What the renderer holds, in bytes, for the measurements and the tests: the pictures (with the reduced copies wide blurs made of some),
+  // the blurred copies, the interface art, the targets; what is being decoded and waiting; and the story's waits for its pictures.
+  memStats() {
+    let ui = 0, targets = 0;
+    for (const e of this.ui.values()) ui += (e.w || 0) * (e.h || 0) * 4;
+    for (const k of ["post", "scene", "prev", "backTex", "displayTarget", "menuA", "menuB", ...IDLE_TARGETS]) if (this[k]) targets += this[k].w * this[k].h * 4;
+    const pictures = this.bytes, blur = this.blurBytes;
+    return { pictures, blur, ui, targets, total: pictures + blur + ui + targets, limit: this.limit, decoding: this.decoding || 0, waiting: this.waiting?.length || 0, waits: { ...(this.waits || {}) } };
+  }
+
+  // The picture's pixels into a texture of its own (e.tex, e.w, e.h). A GPU takes no texture larger than its own limit on a side: 4096 on older
+  // phones, tablets and laptops, where the standing sprites are stored 4100 to 4500 tall and the widest pictures 7467 across. It may also have no
+  // room left for one more. Either way the texture stays empty, and an empty texture draws as a black box where the picture should be. So a
+  // picture over the limit is made smaller first (it is drawn at its own size whatever its texture's: nw, nh), and an upload the GPU turns down is
+  // made again with every picture not on screen let go, then at half the size. One that still fails is no picture at all, which is not drawn.
+  // alive: asked once the pixels are decoded, before any texture is made; false, and nothing is (load: the context was lost meanwhile).
+  // Returns false then.
+  async upload(e, blob, key, alive = null) {
+    const gl = this.gl, opts = { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" };
+    const most = this.maxSide;
+    let bmp = await createImageBitmap(blob, opts);
+    const fw = bmp.width, fh = bmp.height;
+    let by = Math.max(1, fw / most, fh / most);
+    for (let tries = 0; ; tries++) {
+      const w = Math.max(1, Math.floor(fw / by)), h = Math.max(1, Math.floor(fh / by));
+      if (bmp.width !== w || bmp.height !== h) {
+        bmp.close();
+        // (in a worker: asked for on the page, the resize holds the page's thread, up to 0.7 s for the largest pictures: shrink.js)
+        bmp = await (this.shrink ||= new Shrinker()).bitmap(blob, { ...opts, resizeWidth: w, resizeHeight: h, resizeQuality: "high" });
+      }
+      if (alive && !alive()) { bmp.close(); return false; }
+      let failed = gl.isContextLost() || bmp.width > most || bmp.height > most;
+      let tex = null;
+      if (!failed) {
+        while (gl.getError() !== gl.NO_ERROR) { /* what went wrong before this is not this picture's */ }
+        tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+        failed = gl.getError() !== gl.NO_ERROR;
+      }
+      if (!failed) {
+        // The game's pictures have no mipmaps: a picture drawn smaller than it is stored is sampled bilinearly from the full
+        // picture, so it stays crisp (IMG2472 at a quarter of its size on a native frame: the same gradient energy as this,
+        // where mipmaps gave 60% of it).
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        e.tex = tex;
+        e.w = bmp.width;
+        e.h = bmp.height;
+        bmp.close();
+        return;
+      }
+      if (tex) gl.deleteTexture(tex);
+      if (tries >= 3 || gl.isContextLost()) { bmp.close(); throw new Error(`no room for image ${key}`); }
+      // no room: the pictures kept from now on are fewer, those not on screen go, and after one more try at this size it is halved
+      this.limit = Math.max(MIN_TEXTURES, Math.min(this.limit, this.bytes) * 0.75);
+      this.evict(true);
+      if (tries) by *= 2;
+    }
+  }
+
+  // The pictures used longest ago go when there are more than the GPU is given (`limit`; all of them with `all`), but none that a layer
+  // holds: on screen, staged for the next commit, or left behind by one (vm.js inUse), nor the rule picture a transition is going through.
+  // Those the script names within the look-ahead's reach (vm.js picturesAhead) go last: used longest ago alone, the heaviest scenes let go of
+  // pictures they showed again moments later. Replayed over the 549 scripts (web-dev/tools/cachesim.mjs, 2026-11-21) that cut the pictures
+  // decoded a second time within a script from 599 to 426 at 700 MB and from 217 to 153 at 1000 MB (05_01_CIEL05_3E, day 5's Vlov: 41 to 20).
+  // incoming: the bytes of the pictures being decoded now, for which room is made before they come (makeRoom).
+  evict(all = false, incoming = 0) {
+    const limit = this.limit;
+    if (all) this.dropBlurred(0);   // (no room on the GPU: the blurred copies not on screen go too)
+    if (!all && this.bytes + incoming < limit) return;
+    const live = this.liveNames(), soon = this.soon?.() || new Set();
+    const old = [...this.tex.entries()].filter(([k, v]) => v.tex && !live.has(k)).sort((a, b) => (soon.has(a[0]) - soon.has(b[0])) || a[1].used - b[1].used);
+    for (const [k, v] of old) {
+      if (!all && this.bytes + incoming < limit * 0.8) break;
       this.gl.deleteTexture(v.tex);
-      this.bytes -= v.w * v.h * 4;
+      v.tex = null;   // (a layer still holding it draws nothing, where a deleted texture would draw as whatever was bound last)
+      this.bytes -= v.w * v.h * 4 + (v.extra || 0);
+      v.extra = 0;
       this.tex.delete(k);
     }
   }
@@ -711,19 +1103,31 @@ export class Renderer {
     if (hit) return hit.tex;
     const e = { tex: null };
     this.ui.set(path, e);
-    e.loaded = fetch(`/assets/ui/${path}.webp`).then((r) => (r.ok ? r.blob() : Promise.reject(new Error(path))))
+    e.loaded = fetch(asset(`/assets/ui/${path}.webp`)).then((r) => (r.ok ? r.blob() : Promise.reject(new Error(path))))
       .then((b) => createImageBitmap(b, { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }))
       .then((bmp) => {
         const gl = this.gl;
+        if (this.ui.get(path) !== e) { bmp.close(); return; }   // let go while it was being read (uiDrop)
         e.w = bmp.width; e.h = bmp.height;
         e.tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, e.tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
         for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.REPEAT], [gl.TEXTURE_WRAP_T, gl.REPEAT]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
         bmp.close();
+        this.uiGen = (this.uiGen || 0) + 1;   // a frame drawn before it came differs from one drawn now (frameKey, present)
       })
       .catch((err) => console.warn("no interface art", err.message));
     return null;
+  }
+
+  // An interface picture let go, to be read again when next asked for (preload.js: a text-window style no scene at hand shows).
+  uiDrop(path) {
+    const e = this.ui.get(path);
+    if (!e) return;
+    if (e.tex && !this.gl.isContextLost()) this.gl.deleteTexture(e.tex);
+    e.tex = null;
+    this.ui.delete(path);
+    this.uiGen = (this.uiGen || 0) + 1;   // (a frame drawn with it differs from one drawn without: frameKey, present)
   }
 
   // A picture softened as the game's pre-blurred `<name>_XX_YY` picture is (blurSigma; rx, ry are the script's blur numbers),
@@ -733,15 +1137,37 @@ export class Renderer {
     const hit = this.blurCache.get(key);
     if (hit) {
       hit.used = performance.now();
+      hit.frame = this.frameNo || 0;
       return hit;
     }
+    if (this.blurRefused.has(key)) return e;
     const gl = this.gl;
     const k = e.w / e.nw;                 // texture pixels per stored pixel
     const sx = blurSigma(name, rx) * k, sy = blurSigma(name, ry) * k;
-    const f = Math.max(1, Math.floor(Math.max(sx, sy) / 4));
     const pad = Math.ceil(Math.max(sx, sy) * 3) + 2;
-    const w = Math.max(2, Math.ceil((e.w + 2 * pad) / f)), h = Math.max(2, Math.ceil((e.h + 2 * pad) / f));
-    const a = this.target(w, h), b = this.target(w, h);
+    // The blurred copy is the picture plus a margin for the blur's spread, so a picture at the GPU's limit on a side (a standing sprite
+    // made smaller to 4096 by upload) would need one over it: refused, an empty texture, a black box (Akiha in 01_00_ARC01_7, blur 2: 4110
+    // tall). It is made at a working scale that fits, and one the GPU turns down anyway is made again with the pictures not on screen let go,
+    // then at half that scale. One that still fails leaves the picture sharp, which is better than no picture.
+    let f = Math.max(1, Math.floor(Math.max(sx, sy) / 4), Math.ceil((e.w + 2 * pad) / this.maxSide), Math.ceil((e.h + 2 * pad) / this.maxSide));
+    let w, h, a = null, b = null, grew = false;
+    for (let tries = 0; ; tries++) {
+      w = Math.max(2, Math.ceil((e.w + 2 * pad) / f));
+      h = Math.max(2, Math.ceil((e.h + 2 * pad) / f));
+      a = this.checkedTarget(w, h);
+      b = a && this.checkedTarget(w, h);
+      if (b) break;
+      if (a) this.freeTarget(a);
+      if (tries >= 2 || gl.isContextLost()) {
+        this.blurRefused.add(key);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.drawFbo || this.scene.fbo);
+        gl.viewport(0, 0, 1920, 1080);
+        return e;
+      }
+      this.limit = Math.max(MIN_TEXTURES, Math.min(this.limit, this.bytes) * 0.75);
+      this.evict(true);
+      if (tries) f *= 2;
+    }
     gl.disable(gl.BLEND);
     // place the image, padded, at the working scale. The vertex shader works in 1920 x 1080: map the target to that.
     gl.bindFramebuffer(gl.FRAMEBUFFER, a.fbo);
@@ -757,7 +1183,11 @@ export class Renderer {
     gl.uniform1i(this.copyProg.u.t, 0);
     // a wide blur starts from the picture shrunk f times: that one copy is averaged through mipmaps (the layers themselves
     // are drawn without any, as the game draws them)
-    if (f > 1) { gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); }
+    if (f > 1) {
+      gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      // (the reduced copies stay with the picture, a third of its size again: counted with it where the copies are counted)
+      if (this.plan?.count && !e.extra && this.tex.get(name) === e) { e.extra = Math.floor((e.w * e.h * 4) / 3); this.bytes += e.extra; grew = true; }
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     if (f > 1) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.useProgram(this.blurProg.p);
@@ -778,13 +1208,19 @@ export class Renderer {
     this.freeTarget(b);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.drawFbo || this.scene.fbo);   // back to the frame being drawn
     gl.viewport(0, 0, 1920, 1080);
-    const out = { tex: a.tex, target: a, w: e.w + 2 * pad, h: e.h + 2 * pad, nw: (e.w + 2 * pad) / k, nh: (e.h + 2 * pad) / k, used: performance.now(), flipped: true };
+    const out = { tex: a.tex, target: a, w: e.w + 2 * pad, h: e.h + 2 * pad, nw: (e.w + 2 * pad) / k, nh: (e.h + 2 * pad) / k, used: performance.now(), frame: this.frameNo || 0, flipped: true, bytes: w * h * 4 };
     this.blurCache.set(key, out);
+    this.blurBytes += out.bytes;
+    // The copies are kept to a quarter of the pictures' budget (100 MB on an iPhone), the least recently drawn going first, and to 24.
+    // They were kept to 24 alone, outside the budget: a scene's 24 largest took 70 MB at the median and up to 887 MB (13_01_02_CIEL13_5_1).
+    this.dropBlurred(this.limit / 4);
     if (this.blurCache.size > 24) {
       const old = [...this.blurCache.entries()].sort((x, y) => x[1].used - y[1].used)[0];
       this.freeTarget(old[1].target);
+      this.blurBytes -= old[1].bytes;
       this.blurCache.delete(old[0]);
     }
+    if (grew) this.evict();   // (the pictures count more now: room is made as after a load, never from what a layer holds)
     return out;
   }
 
@@ -792,22 +1228,11 @@ export class Renderer {
   drawLayers(layers, now, all) {
     const gl = this.gl;
     this.liveLayers = layers;
-    if (this.held) return;
+    if (this.held) { this.sceneSame = true; return; }
+    this.tidyTargets();
     // While a shake or a split is on, what this frame shows is kept for the next transition's old picture (beginFade): the commands before a FADS have changed the
     // live layers by then (STCP hiding them, for example), and the native redraw reads the records, which those changes only reach at the commit.
     this.shown = !this.noSplit && (this.shake || this.split) ? { now, layers: layers.map((l) => ({ ...l, effects: { ...l.effects } })) } : null;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.fbo);
-    gl.viewport(0, 0, 1920, 1080);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    // the frame being drawn must not stay bound to any texture unit the layer shader samples
-    gl.useProgram(this.layerProg.p);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.backTex.tex);
-    gl.uniform1i(this.layerProg.u.back, 1);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, null);
     // Each layer is drawn as its motion leaves it this frame (animation.js): besides position, zoom, rotation, opacity
     // and blur, which the state carries, a track writes depth, blend, colour, brightness, contrast, grain, the panel
     // and the pivot (0x97b80). A view puts those over the layer for placing and drawing; parents and links are viewed
@@ -828,6 +1253,26 @@ export class Renderer {
     // (0x391a0, 0xafeb9c). A clip also moves with its owner's quake and shake (0x32050), and so do the layers linked
     // to it (0x37f50 adds the clip's origin) unless SACL; each layer adds its own as 0x34440 chooses (effects.js).
     const [sx, sy] = impactPixels(this.shake, now);
+    // Nothing the scene is drawn from has changed since the last one drawn: the scene buffer still holds it (frameKey).
+    const key = this.frameKey(sorted, states, placed, byId, now, sx, sy), real = performance.now();
+    const same = key !== null && key === this.sceneKey && real - (this.sceneDrawn || 0) < STALE_MS;
+    this.sceneKey = key;
+    this.sceneSame = same;
+    if (same && !this.verifySkip) return;
+    this.sceneDrawn = real;
+    this.frameNo = (this.frameNo || 0) + 1;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.fbo);
+    gl.viewport(0, 0, 1920, 1080);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    // the frame being drawn must not stay bound to any texture unit the layer shader samples
+    gl.useProgram(this.layerProg.p);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.backTex.tex);
+    gl.uniform1i(this.layerProg.u.back, 1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     const moved = new Map();
     const clipAt = (clip) => {
       if (!clip) return clip;
@@ -844,7 +1289,17 @@ export class Renderer {
     // Hidden layers still serve as parents and links (place() above). A panel's frame (style 1-6) goes over the last
     // of its pictures to be drawn.
     const visible = new Set(sorted.filter((l) => drawn(l, placed.get(l))));
-    const order = sorted.filter((l) => l.z >= 1 && l.ready);
+    // A panel's members are drawn only while the panel's own picture is: STCH looks the blurred `<name>_XX_YY` up with
+    // no fallback and leaves the layer with no picture when the game has no such file (0x60840 at 0x61e08 -> -1,
+    // N2-11), and the game then draws nothing for that group at all. The port used to drop the owner alone and go on
+    // drawing its members over whatever lay behind. Measured on both builds with the same commands (a panel whose
+    // backing is img5007 at blur 4,4, which the game does not ship): the game's panel keeps the picture behind it,
+    // the port's showed the member; with this, the two frames agree to 0.4 of 255 (2026-11-13).
+    const groupLost = (l) => {
+      const owner = l.link >= 0 && l.link !== l.id ? byId.get(l.link) : null;
+      return !!(owner && owner.clip && owner.clip[2] && owner.clip[3] && !owner.image);
+    };
+    const order = sorted.filter((l) => l.z >= 1 && l.ready?.tex && !groupLost(l));
     const runs = panelRuns(order, byId);
     const modes = groupModes(order, byId);
     const tangled = !plainGroups(order, byId, modes, runs);
@@ -891,7 +1346,7 @@ export class Renderer {
     };
     const drawTurnedAlone = (l, back) => {
       const clip = clipAt(placed.get(l).clip), alpha = placed.get(l).alpha;
-      if (!this.panelTarget) this.panelTarget = this.target(1920, 1080);
+      this.lazy("panelTarget");
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.panelTarget.fbo);
       gl.viewport(0, 0, 1920, 1080);
       gl.clearColor(0, 0, 0, 0);
@@ -919,7 +1374,7 @@ export class Renderer {
       let prev = 0, buffered = false;
       const toBuffer = (on) => {
         if (on === buffered) return;
-        if (on && !this.groupTarget) this.groupTarget = this.target(1920, 1080);
+        if (on) this.lazy("groupTarget");
         const t = on ? this.groupTarget : this.scene;
         gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
         gl.viewport(0, 0, 1920, 1080);
@@ -977,7 +1432,7 @@ export class Renderer {
           let source = this.groupTarget;
           if (edge && c0) {
             // the mask fades the composite only (0xa74b0 keeps it in its own target), not the buffer the next member adds to
-            if (!this.groupCopy) this.groupCopy = this.target(1920, 1080);
+            this.lazy("groupCopy");
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.groupTarget.fbo);
             gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.groupCopy.fbo);
             gl.blitFramebuffer(0, 0, 1920, 1080, 0, 0, 1920, 1080, gl.COLOR_BUFFER_BIT, gl.NEAREST);
@@ -1022,7 +1477,7 @@ export class Renderer {
           run.coverage = groupCoverage(A, edgeWidth);
           run.first = A;
           run.shader = shader;
-          if (!this.groupTarget) this.groupTarget = this.target(1920, 1080);
+          this.lazy("groupTarget");
           gl.bindFramebuffer(gl.FRAMEBUFFER, this.groupTarget.fbo);
           gl.viewport(0, 0, 1920, 1080);
           gl.clearColor(0, 0, 0, 0);
@@ -1080,6 +1535,38 @@ export class Renderer {
     this.drawLines(now);
     gl.disable(gl.BLEND);
   }
+
+  // What this frame's scene is drawn from, as text (keyOf): every layer as viewed and placed this frame, its state, its effects' shift and its
+  // panel's, the shake, the rule picture; null when something in it changes with the frame's own time whatever the layers say (film grain,
+  // a haze, the speed lines, the split), so that every frame is drawn.
+  // A split that has been stopped and has faded out, and speed lines that have, draw nothing more (drawSplit, drawLines) but stay as they
+  // are until a new story or a load (FADE 41 and FCSP keep the record, vm.js): they count as none. Taken as on, a sitting drew every frame
+  // again from the prologue's first FADE 41 (00_00, command 1372) to its next load, and 18 more scripts end a split, both of day 5's Vlov
+  // battles among them (2026-11-21: at 00_00's command 1389, 0 of 180 frames left undrawn after the split, 179 where none had been).
+  frameKey(sorted, states, placed, byId, now, sx, sy) {
+    if (this.lines && !linesDone(this.lines, now)) return null;
+    if (this.split && !this.noSplit && !splitDone(this.split, this.splitTime ? this.splitTime() : now)) return null;
+    const seen = new Set();
+    // (uiGen: interface art drawn into the scene comes when first asked for, a panel's edge gradation for one: a frame drawn before it differs)
+    let s = `${sx},${sy},${this.ruleSlot},${this.uiGen || 0}|`;
+    for (const v of sorted) {
+      if (v.grain > 0) return null;
+      const h = this.hazes ? this.hazes[v.id] : null;
+      if (h && this.hazeTable && this.hazeTable[h.n]) return null;
+      const at = placed.get(v);
+      const [qx, qy] = layerShiftPixels(v, byId, now);
+      const link = v.link >= 0 && v.link !== v.id ? byId.get(v.link) : null;
+      const [cx, cy] = link ? clipShift(link, byId, now) : [0, 0];
+      const [gx, gy] = at?.clip?.group ? clipShift(at.clip.group, byId, now) : [0, 0];
+      const ruleName = this.ruleSlot === undefined ? v.rule?.name : this.ruleSlot;
+      s += `${keyOf(v, seen)}${keyOf(states.get(v), seen)}${keyOf(at, seen)}${qx},${qy},${cx},${cy},${gx},${gy},${texId(ruleName ? this.tex.get(ruleName)?.tex : null)}\n`;
+    }
+    return s;
+  }
+
+  // The next frame is drawn whatever its key: the scene buffer or the canvas may no longer hold what was last drawn (a context made again,
+  // the page back in sight).
+  invalidate() { this.sceneKey = this.presentKey = null; }
 
   drawLines(now) {
     const list = linesSample(this.lines, this.focusLines, now);
@@ -1407,7 +1894,7 @@ export class Renderer {
     // a blurred owner's texture first: making it rebinds the frame being drawn (`blurred`), a cached one does not
     const rx = Math.round(state?.blurX) || 0, ry = Math.round(state?.blurY) || 0;
     if ((rx > 0 || ry > 0) && owner.ready?.tex) this.blurred(owner.ready, owner.image.toUpperCase(), rx, ry);
-    if (!this.ownerTarget) this.ownerTarget = this.target(1920, 1080);
+    this.lazy("ownerTarget");
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.ownerTarget.fbo);
     gl.viewport(0, 0, 1920, 1080);
     gl.clearColor(0, 0, 0, 0);
@@ -1466,6 +1953,7 @@ export class Renderer {
       const shake = this.shake;
       this.shake = null;
       this.noSplit = true;
+      this.sceneKey = null;
       this.drawLayers(shown.layers, shown.now, new Map(shown.layers.map((l) => [l.id, l])));
       this.noSplit = false;
       this.shake = shake;
@@ -1473,6 +1961,7 @@ export class Renderer {
     const t = this.prev;
     this.prev = this.scene;
     this.scene = t;
+    this.sceneKey = null;   // the scene buffer is now the older one: the next frame is drawn into it
     this.fade = { start: now, ms, rule: ruleTex || null };
   }
 
@@ -1505,6 +1994,15 @@ export class Renderer {
   // window: false leaves the text window out (a save's picture has none).
   present(now, window = true) {
     const gl = this.gl;
+    // The scene as last time, and what is laid over it too (no transition, the menu's backdrop as it was, the same window pictures): the canvas
+    // still shows this very frame. The window's pictures count with whether each has loaded.
+    const menuK = this.menu ? menuBlurAlpha(this.menu.frame) : 0;
+    const key = this.fade || (this.menu && !this.menu.ready) ? null
+      : `${window}|${menuK}|${this.uiGen || 0}|` + (this.windowPics || []).map((w) => `${w.path},${w.full},${w.x},${w.y},${w.alpha},${w.dx},${w.dy},${texId(this.ui.get(w.path)?.tex)}`).join(";");
+    const same = !!this.sceneSame && key !== null && key === this.presentKey;
+    this.presentKey = key;
+    this.presentSame = same;
+    if (same && !this.verifySkip) return;
     // the menu's blur is made once, from the frame frozen when it opened
     if (this.menu && !this.menu.ready) { this.menuGaussian(); this.menu.ready = true; }
     if (!this.displayTarget) this.displayTarget = this.target(1920, 1080);
@@ -1519,7 +2017,7 @@ export class Renderer {
       const sp = splitSample(this.split, this.splitTime ? this.splitTime() : now);
       const splitOver = sp && sp.alpha > 0;
       if (splitOver) {
-        if (!this.fadeBuffer) this.fadeBuffer = this.target(1920, 1080);
+        this.lazy("fadeBuffer");
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.fadeBuffer.fbo);
       }
       gl.useProgram(this.fadeProg.p);

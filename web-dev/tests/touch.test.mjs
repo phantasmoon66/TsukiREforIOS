@@ -5,9 +5,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const { TOUCH, TOUCH_HINTS, TOUCH_CONTROLS, FrameGate, StoryTouch, backX, barPlace, installTouch, pinch, stageFit, touchFirst } = await import("../../web/app/js/touch.js");
+const { TOUCH, TOUCH_HINTS, TOUCH_CONTROLS, FrameGate, StoryTouch, appleTouch, backX, barPlace, fitPage, installTouch, pinch, stageFit, touchFirst } = await import("../../web/app/js/touch.js");
 const { UI, HINTS, QUICK_BAR } = await import("../../web/app/js/ui.js");
 const { KeyMap } = await import("../../web/app/js/keys.js");
+const { fakeContext, withContext } = await import("./fake-audio.mjs");
 const source = (name) => readFileSync(new URL(`../../web/app/${name}`, import.meta.url), "utf8");
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
 const store = () => ({ data: {}, getItem(k) { return this.data[k] ?? null; }, setItem(k, v) { this.data[k] = String(v); } });
@@ -72,12 +73,23 @@ test("the stage is fitted inside the safe area and centred in the window where t
   near(f.k, 390 / 1080);
   near(f.x, (844 - 1920 * f.k) / 2);
   assert.equal(f.y, 0);
-  // a notch at each end and a home bar: smaller, still centred, standing on the bar's edge
+  // a notch at each end and a home bar: the window's full height, centred, the bar over the picture's bottom edge (issue 8)
   f = stageFit(844, 390, { left: 47, right: 47, bottom: 21 });
-  near(f.k, 369 / 1080);
+  near(f.k, 390 / 1080);
   near(f.x, (844 - 1920 * f.k) / 2);
   assert.equal(f.y, 0);
-  near(f.y + 1080 * f.k, 369);
+  // ... where the insets at the sides make it narrower but leave too little room under it to clear the bar, it stands at the top
+  f = stageFit(844, 390, { left: 80, right: 80, bottom: 21 });
+  near(f.k, 684 / 1920);
+  assert.equal(f.y, 0);
+  // ... and a window with room to spare keeps it above the bar
+  f = stageFit(1024, 768, { bottom: 20 });
+  near(f.k, 1024 / 1920);
+  near(f.y, (768 - 576) / 2);
+  f = stageFit(1024, 640, { bottom: 60 });
+  near(f.k, 1024 / 1920);
+  near(f.y, 640 - 60 - 576);
+  assert.ok(f.y + 1080 * f.k <= 640 - 60);
   // a notch at one end only: the picture stays in the middle while it clears the notch
   f = stageFit(844, 390, { left: 44 });
   near(f.k, 390 / 1080);
@@ -98,6 +110,260 @@ test("the stage is fitted inside the safe area and centred in the window where t
 });
 
 // ---- the story's gestures --------------------------------------------------------------------------------------------
+// ---- an iPhone or an iPad: the page laid out in the screen's pixels (issue 8) ---------------------------------------------
+const IPHONE = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1", vendor: "Apple Computer, Inc.", maxTouchPoints: 5 };
+const IPAD = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15", vendor: "Apple Computer, Inc.", maxTouchPoints: 5 };
+const MAC = { ...IPAD, maxTouchPoints: 0 };
+const ANDROID = { userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36", vendor: "Google Inc.", maxTouchPoints: 5, deviceMemory: 8 };
+const VIEWPORT = "width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover";
+const viewportMeta = () => ({ content: VIEWPORT, setAttribute(k, v) { this[k] = v; } });
+
+test("an iPhone or an iPad is known in any of its browsers, an iPad also where it calls itself a Mac; a Mac and an Android phone are not", () => {
+  assert.equal(appleTouch({ navigator: IPHONE }), true);
+  assert.equal(appleTouch({ navigator: { ...IPHONE, userAgent: IPHONE.userAgent.replace("Version/18.5", "CriOS/155.0.8059.37") } }), true, "Chrome there is the same engine");
+  assert.equal(appleTouch({ navigator: IPAD }), true);
+  assert.equal(appleTouch({ navigator: MAC }), false);
+  assert.equal(appleTouch({ navigator: ANDROID }), false);
+  assert.equal(appleTouch({}), false, "no browser at all");
+});
+
+test("on an iPhone the page is laid out one CSS pixel to a screen pixel, so a layer is drawn at the size it is shown; elsewhere the page is left alone", async () => {
+  let meta = viewportMeta();
+  const doc = (m) => ({ querySelector: (sel) => (sel === 'meta[name="viewport"]' ? m : null) });
+  assert.equal(fitPage({ navigator: IPHONE, devicePixelRatio: 3 }, doc(meta)), 3);
+  const s = String(1 / 3);
+  assert.equal(meta.content, `width=device-width,initial-scale=${s},minimum-scale=${s},maximum-scale=${s},user-scalable=no,viewport-fit=cover`);
+  meta = viewportMeta();
+  assert.equal(fitPage({ navigator: IPAD, devicePixelRatio: 2 }, doc(meta)), 2);
+  assert.match(meta.content, /initial-scale=0\.5,minimum-scale=0\.5,maximum-scale=0\.5,/);
+  for (const win of [{ navigator: ANDROID, devicePixelRatio: 3 }, { navigator: MAC, devicePixelRatio: 2 }, { navigator: IPHONE, devicePixelRatio: 1 }, { devicePixelRatio: 3 }]) {
+    meta = viewportMeta();
+    assert.equal(fitPage(win, doc(meta)), 1);
+    assert.equal(meta.content, VIEWPORT);
+  }
+  assert.equal(fitPage({ navigator: IPHONE, devicePixelRatio: 3 }, doc(null)), 1, "no viewport to set: nothing is scaled");
+  assert.equal(fitPage({ navigator: IPHONE, devicePixelRatio: 3 }, {}), 1);
+  // the safe area's insets, which the browser gives in points whatever the page's scale, are read in the page's pixels
+  const css = source("touch.css");
+  for (const side of ["top", "right", "bottom", "left"]) assert.ok(css.includes(`calc(env(safe-area-inset-${side}, 0px) * var(--unit, 1))`), side);
+  // ... and it counts as a device with little memory: it does not say how much it has, and a page that takes much is ended there
+  const renderer = source("js/renderer.js");
+  assert.match(renderer, /this\.limit = pictureBudget\(this\.maxSide\);/);
+  const { pictureBudget } = await import("../../web/app/js/renderer.js");
+  const MB = 1024 * 1024;
+  assert.equal(pictureBudget(16384, { navigator: IPHONE }), 400 * MB);
+  assert.equal(pictureBudget(16384, { navigator: IPAD }), 400 * MB);
+  assert.equal(pictureBudget(16384, { navigator: MAC }), 1400 * MB, "a desktop");
+  assert.equal(pictureBudget(16384, {}), 1400 * MB);
+});
+
+// The pictures' budget. A GPU with the 4096 limit is a small one, except on Android, where Chrome and the WebView give that limit to every device
+// before Android 14 whatever its GPU (Chromium's gpu_driver_bug_list.json: 4096 below 14.0, 8192 on all): there the memory the device says decides.
+test("the pictures' budget: by the device's memory; a 4096 limit means a small GPU, but not on Android, where the browser gives it to every device before Android 14", async () => {
+  const { pictureBudget } = await import("../../web/app/js/renderer.js");
+  const MB = 1024 * 1024;
+  const A13 = { ...ANDROID, userAgent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36" };
+  const WEBVIEW = { ...A13, userAgent: "Mozilla/5.0 (Linux; Android 13; SM-S908B Build/TP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.0.0 Mobile Safari/537.36" };
+  // Android 13 and before (4096 from the browser): the phones' most with 8 GB, as the same phone on Android 14 (8192); it was 400 MB
+  for (const nav of [A13, WEBVIEW]) {
+    assert.equal(pictureBudget(4096, { navigator: { ...nav, deviceMemory: 8 } }), 1000 * MB);
+    assert.equal(pictureBudget(4096, { navigator: { ...nav, deviceMemory: 4 } }), 700 * MB);
+    assert.equal(pictureBudget(4096, { navigator: { ...nav, deviceMemory: 2 } }), 400 * MB);
+    assert.equal(pictureBudget(4096, { navigator: { ...nav, deviceMemory: 1 } }), 400 * MB);
+  }
+  for (const [memory, mb] of [[8, 1000], [4, 700], [2, 400]]) assert.equal(pictureBudget(8192, { navigator: { ...ANDROID, deviceMemory: memory } }), mb * MB, `Android 14 on, ${memory} GB`);
+  // Firefox on Android says nothing of the memory and gives the GPU's own limit: 4096 there is a small GPU
+  const FIREFOX = { userAgent: "Mozilla/5.0 (Android 13; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0", vendor: "", maxTouchPoints: 5 };
+  assert.equal(pictureBudget(4096, { navigator: FIREFOX }), 400 * MB);
+  assert.equal(pictureBudget(8192, { navigator: FIREFOX }), 1000 * MB, "and on Android no more than a phone's most");
+  // anywhere else the 4096 limit is the GPU's (an old laptop), and less than 4096 is small everywhere
+  const LAPTOP = { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36", vendor: "Google Inc.", maxTouchPoints: 0, deviceMemory: 8 };
+  assert.equal(pictureBudget(4096, { navigator: LAPTOP }), 400 * MB);
+  assert.equal(pictureBudget(16384, { navigator: LAPTOP }), 1400 * MB);
+  assert.equal(pictureBudget(16384, { navigator: { ...LAPTOP, deviceMemory: 4 } }), 700 * MB);
+  assert.equal(pictureBudget(2048, { navigator: { ...A13, deviceMemory: 8 } }), 400 * MB);
+  assert.equal(pictureBudget(4096, {}), 400 * MB);
+  // the blurred copies keep their quarter of it, and the sounds' budget goes by the memory alone as before
+  assert.match(source("js/renderer.js"), /this\.dropBlurred\(this\.limit \/ 4\);/);
+});
+
+// An Android phone or tablet, the app's WebView too, keeps no more than PHONE_PICTURES: deviceMemory stops at 8, so a phone with 8 or 12 GB said
+// what a desktop says and kept 1400 MB (the measured re-decodes are in renderer.js). A desktop keeps its 1400 MB; the smaller tiers stay as they were.
+test("the pictures' budget on Android is a phone's: at most PHONE_PICTURES, whatever memory the device says", async () => {
+  const { pictureBudget, PHONE_PICTURES } = await import("../../web/app/js/renderer.js");
+  const MB = 1024 * 1024;
+  assert.equal(PHONE_PICTURES, 1000);
+  const APP = { ...ANDROID, userAgent: "Mozilla/5.0 (Linux; Android 16; CPH2749 Build/BP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/157.0.0.0 Mobile Safari/537.36" };
+  const TABLET = { ...ANDROID, userAgent: "Mozilla/5.0 (Linux; Android 15; SM-X920) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36" };
+  for (const nav of [ANDROID, APP, TABLET]) {
+    for (const side of [8192, 16384]) assert.equal(pictureBudget(side, { navigator: { ...nav, deviceMemory: 8 } }), PHONE_PICTURES * MB, `${nav.userAgent.slice(13, 40)} ${side}`);
+    assert.equal(pictureBudget(8192, { navigator: { ...nav, deviceMemory: 4 } }), 700 * MB);
+    assert.equal(pictureBudget(8192, { navigator: { ...nav, deviceMemory: 2 } }), 400 * MB);
+  }
+  assert.equal(pictureBudget(16384, { navigator: { ...MAC, deviceMemory: 8 } }), 1400 * MB, "a desktop");
+  assert.equal(pictureBudget(16384, { navigator: IPHONE }), 400 * MB, "an iPhone as before");
+});
+
+// ---- issue 8's follow-up: decoded sounds, the sound after an interruption, a page ended out of sight ----------------------
+test("decoded sounds are kept to a budget of bytes, the least recently used going first and what plays staying", async () => {
+  const { Audio, soundBudget, soundBytes } = await import("../../web/app/js/audio.js");
+  const MB = 1024 * 1024;
+  assert.equal(soundBudget({ navigator: IPHONE }), 256 * MB, "an iPhone says nothing of its memory: the least");
+  assert.equal(soundBudget({ navigator: IPAD }), 256 * MB);
+  assert.equal(soundBudget({ navigator: { ...ANDROID, deviceMemory: 4 } }), 384 * MB);
+  assert.equal(soundBudget({ navigator: ANDROID }), 768 * MB, "Android has no sound cap of its own (one of 384 MB was taken back: the Find X8's sound crackled)");
+  assert.equal(soundBudget({ navigator: { ...ANDROID, deviceMemory: 2 } }), 256 * MB);
+  assert.equal(soundBudget({ navigator: MAC }), 768 * MB, "a desktop");
+  assert.equal(soundBudget({}), 768 * MB, "a desktop");
+  assert.equal(soundBytes({ length: 48000 * 180, numberOfChannels: 2 }), 69120000, "three minutes of stereo at 48 kHz");
+  const a = new Audio();
+  a.budget = 300;
+  a.soundData = async (url) => url;
+  a.decoder = () => ({ decodeAudioData: async (url) => ({ url, length: 25, numberOfChannels: 1 }) });   // 100 bytes each
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const load = async (name) => { const b = await a.buffer(name); await settle(); return b; };
+  await load("a"); await load("b"); await load("c");
+  assert.deepEqual([...a.buffers.keys()], ["a", "b", "c"], "300 bytes: all kept");
+  await load("a");   // used again: the newest
+  await load("d");
+  assert.deepEqual([...a.buffers.keys()], ["c", "a", "d"], "b, the least recently used, went");
+  const c = await a.buffer("c");   // used again: a is now the least recently used
+  a.bgm = { n: { s: { buffer: c } } };   // the music plays c
+  await load("e");
+  assert.deepEqual([...a.buffers.keys()], ["d", "c", "e"], "a went");
+  a.bgm = { n: { s: { buffer: await a.buffer("d") } } };   // d plays; c is now the least recently used and idle
+  await load("f");
+  assert.deepEqual([...a.buffers.keys()], ["e", "d", "f"], "c went once it no longer played");
+  const d = a.sizes.get("d").buf;
+  a.bgm = null;
+  a.bgmOld = { n: { s: { buffer: d } } };   // the track fading out stays too
+  await load("g");
+  assert.deepEqual([...a.buffers.keys()], ["d", "f", "g"]);
+  a.trim(0);
+  assert.deepEqual([...a.buffers.keys()], ["d"], "out of sight: only what plays");
+  assert.deepEqual([...a.sizes.keys()], ["d"]);
+  const again = await load("a");
+  assert.equal(again.url, "a", "a sound let go is decoded again when asked for");
+});
+
+test("a press resumes the sound whatever stopped it, an iPhone's interruption too; a closed one is made again, not resumed", async () => {
+  const { Audio } = await import("../../web/app/js/audio.js");
+  for (const [state, resumed] of [["suspended", true], ["interrupted", true], ["running", false], ["closed", false]]) {
+    const a = new Audio();
+    let n = 0, renewed = 0;
+    a.ctx = { state, resume() { n++; return Promise.resolve(); } };
+    a.renew = () => { renewed++; };   // (what renew does: stuck-screens.test.mjs and the test below)
+    a.start();
+    assert.equal(n, resumed ? 1 : 0, state);
+    assert.equal(renewed, state === "closed" ? 1 : 0, state);
+  }
+});
+
+test("where a node is in its sound: its loop region once it gets to the end, -1 once a sound played once is over", async () => {
+  const { Audio } = await import("../../web/app/js/audio.js");
+  const a = new Audio();
+  const n = (loop, loopStart = 0, loopEnd = 0, at = 0) => ({ s: { buffer: { duration: 100 }, loop, loopStart, loopEnd }, at });
+  assert.equal(a.playedTo(n(false), 99), 99);
+  assert.equal(a.playedTo(n(false), 101), -1);
+  assert.equal(a.playedTo(n(false, 0, 0, 20), 50), 30, "started 20 s in the context");
+  assert.equal(a.playedTo(n(true, 10, 50), 30), 30, "not yet at the loop end");
+  assert.equal(a.playedTo(n(true, 10, 50), 60), 20, "10 s past the end: 10 s into the region");
+  assert.equal(a.playedTo(n(true, 10, 50), 130), 10);
+  assert.equal(a.playedTo(n(true), 250), 50, "a whole-sound loop");
+  const fresh = withContext(new Audio());
+  const s = fresh.ctx;
+  s.currentTime = 7;
+  const node = new Audio().node.call(Object.assign(new Audio(), { ctx: s, groups: { se: s.createGain() } }), { duration: 100, numberOfChannels: 2 }, "se", { offset: 3, loop: true });
+  assert.deepEqual([node.at, node.group, node.opts], [4, "se", { loop: true, stream: false, pan: 0 }], "a node keeps where its top is and how it was made");
+});
+
+test("an iPhone's sound made again: everything playing moves to a new context from where it was", async () => {
+  const { Audio } = await import("../../web/app/js/audio.js");
+  const a = new Audio();
+  const { ctx: old, gainOf } = withContext(a);
+  a.buffer = async (url) => ({ duration: /SE_B/.test(url) ? 5 : 300, numberOfChannels: /\/voice\//.test(url) ? 1 : 2 });
+  await a.playSE(3, true, "SE_A", { "017": 50 });
+  await a.playSE(4, false, "SE_B", {});
+  await a.playVoice("VOICE_X");
+  const loop = a.se.get(3), once = a.se.get(4), voice = a.voiceSlots[a.voiceHandle].node;
+  a.fadeSE(3, 20000);   // a fade under way: it goes on from where it was
+  old.currentTime = 10;
+  const level = loop.lv.at(10), heard = gainOf(loop.n.s, 10);
+  const made = [];
+  const saved = globalThis.window;
+  globalThis.window = { AudioContext: function () { const c = fakeContext(); c.currentTime = 2; c.closed = false; made.push(c); return c; } };
+  old.close = () => { old.closed = true; return Promise.resolve(); };
+  let done = false;
+  a.voiceDone().then(() => { done = true; });
+  a.stale = true;
+  try { a.renew(); } finally { globalThis.window = saved; }
+  const now = made[0];
+  assert.equal(a.ctx, now);
+  assert.ok(old.closed, "the old context is closed");
+  assert.equal(a.stale, false);
+  assert.ok(old.sources.every((s) => s.stopped && s.onended === null), "what played there stopped, its end handlers taken off");
+  assert.equal(a.se.get(3), loop, "the same record");
+  assert.equal(loop.n.s.started.offset, 10, "the loop from where it was");
+  assert.equal(loop.n.s.buffer.duration, 300);
+  assert.equal(loop.lv.at(2), level, "its fade from the level it had");
+  assert.ok(Math.abs(gainOf(loop.n.s, 2) - heard) < 1e-9, "at the gain it had");
+  assert.ok(gainOf(loop.n.s, 12) < heard, "and still fading");
+  assert.equal(once.state, 0, "a sound played once that was over gets its end");
+  assert.equal(a.se.has(4), false);
+  assert.equal(a.voiceSlots[a.voiceHandle].node, voice, "the voice slot holds the same node");
+  assert.equal(voice.s.started.offset, 10);
+  assert.equal(voice.s.out.gain.value, 1);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(done, false, "the voice's wait goes on");
+  voice.s.end();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(done, true, "and ends with the moved voice");
+  assert.equal(a.voiceSlots[a.voiceHandle].node, null);
+  assert.equal(now.sources.length, 2, "nothing else started");
+  // nothing to make again
+  const b = new Audio();
+  b.renew();
+  assert.equal(b.ctx, null);
+});
+
+test("the gallery's music player moves its track with the sound", async () => {
+  globalThis.localStorage ||= { store: {}, getItem(k) { return this.store[k] ?? null; }, setItem(k, v) { this.store[k] = String(v); }, removeItem(k) { delete this.store[k]; } };
+  const { Audio } = await import("../../web/app/js/audio.js");
+  const gal = await import("../../web/app/js/gallery.js");
+  const a = new Audio();
+  const { ctx: old } = withContext(a);
+  const jb = new gal.Jukebox(a);
+  assert.equal(a.player, jb);
+  gal.session.repeat = false;
+  await jb.play({ stream: "M1", loopStart: 0, loopEnd: 300 * 48000 });
+  old.currentTime = 42;
+  const saved = globalThis.window;
+  let now;
+  globalThis.window = { AudioContext: function () { now = fakeContext(); now.currentTime = 1; return now; } };
+  try { a.renew(); } finally { globalThis.window = saved; }
+  assert.ok(old.sources[0].stopped);
+  const s = now.sources.at(-1);
+  assert.equal(s.started.offset, 42, "the track from where it was");
+  assert.equal(jb.gain.out, a.master, "through a gain of the new context");
+  assert.equal(jb.position(), 42);
+  assert.equal(jb.state, "playing");
+});
+
+test("the page going out of sight saves as pagehide does and lets the idle decoded sounds go", () => {
+  const main = source("js/main.js");
+  assert.match(main, /if \(document\.hidden\) \{ globalThis\.appSuspend\(\); audio\.trim\(0\); gfx\.release\(\); \}/);
+  assert.match(main, /globalThis\.appSuspend = \(\) => \{ presence\?\.flush\(\); if \(!savesReplaced\(\)\) \{ autosave\(\); vm\.saveRead\(\); vm\.unlocks\.save\(\); \} \};/);
+  // on an iPhone or an iPad the sound is marked stale as the page hides, and made again at the first press back, not under the rotate screen
+  assert.match(main, /if \(document\.hidden && appleTouch\(\)\) audio\.stale = true;/);
+  assert.match(main, /addEventListener\("pointerdown", \(\) => \{ if \(audio\.stale && !touch\.held && !document\.hidden\) audio\.renew\(\); audio\.start\(\); \}, true\);/);
+});
+
+test("an iPhone or an iPad can open the page from its Home Screen as an app, with no status bar style", () => {
+  const html = source("index.html");
+  assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes">/);
+  assert.doesNotMatch(html, /<meta name="apple-mobile-web-app-status-bar-style"/, "black-translucent leaves the page short at the bottom");
+});
+
 test("a touch on the story is read as a tap, a swipe, a hold or two fingers", () => {
   const T = TOUCH, g = new StoryTouch();
   // a tap, wandering less than the slop
@@ -190,7 +456,7 @@ test("the frame gate keeps frames asked for while held and asks for them again a
 
 // ---- a touch device, end to end with a small window -------------------------------------------------------------------
 // A window and a document with what installTouch touches: listeners by type, timers and frames stepped by hand.
-function rig({ w = 844, h = 390, search = "", learnt = false } = {}) {
+function rig({ w = 844, h = 390, search = "", learnt = false, iphone = 0 } = {}) {
   class El {
     constructor(tag = "div") { this.tagName = tag.toUpperCase(); this.children = []; this.parent = null; this.style = {}; this.listeners = {}; this.cls = new Set(); this.attrs = {}; this.id = ""; }
     get classList() { const s = this.cls; return { add: (c) => s.add(c), remove: (c) => s.delete(c), toggle: (c, on = !s.has(c)) => { if (on) s.add(c); else s.delete(c); return on; }, contains: (c) => s.has(c) }; }
@@ -207,6 +473,8 @@ function rig({ w = 844, h = 390, search = "", learnt = false } = {}) {
   }
   const stage = new El(), html = new El("html"), body = new El("body"), listeners = {}, docListeners = {};
   stage.id = "stage";
+  html.style.setProperty = function (k, v) { this[k] = v; };
+  const meta = viewportMeta();
   let clock = 0, timers = [], frames = [], dialogStory = false, systemDialog = false, viewer = false;
   const video = Object.assign(new El("video"), { paused: false, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } });
   video.setAttribute("src", "/assets/movie/x.mp4");
@@ -220,11 +488,12 @@ function rig({ w = 844, h = 390, search = "", learnt = false } = {}) {
     requestAnimationFrame(f) { frames.push(f); return frames.length; },
     cancelAnimationFrame() {},
   };
+  if (iphone) Object.assign(win, { navigator: IPHONE, devicePixelRatio: iphone });   // (w and h are then in its screen's pixels)
   if (learnt) win.localStorage.setItem(TOUCH.hint.key, "1");
   const doc = {
     documentElement: html, body, hidden: false, fullscreenElement: null,
     createElement: (t) => new El(t), getElementById: (id) => (id === "stage" ? stage : null),
-    querySelector: (sel) => (sel === ".gl-viewer" ? (viewer ? {} : null) : sel.includes(".dialog.story") ? (dialogStory ? {} : null) : sel.includes(".dialog:not(.notice)") ? (systemDialog ? {} : null) : null),
+    querySelector: (sel) => (sel === 'meta[name="viewport"]' ? meta : sel === ".gl-viewer" ? (viewer ? {} : null) : sel.includes(".dialog.story") ? (dialogStory ? {} : null) : sel.includes(".dialog:not(.notice)") ? (systemDialog ? {} : null) : null),
     querySelectorAll: (sel) => (sel === "video" ? [video] : []),
     addEventListener(t, f) { (docListeners[t] ||= []).push(f); },
   };
@@ -245,7 +514,7 @@ function rig({ w = 844, h = 390, search = "", learnt = false } = {}) {
     return ev;
   };
   return {
-    win, doc, stage, html, body, ui, vm, audio, act, calls, video, fire, El,
+    win, doc, stage, html, body, meta, ui, vm, audio, act, calls, video, fire, El,
     set choosing(v) { choosing = v; }, set movie(v) { movie = v; }, set dialogStory(v) { dialogStory = v; }, set systemDialog(v) { systemDialog = v; }, set viewer(v) { viewer = v; },
     advance(ms) { clock += ms; for (const t of timers) if (t.f && t.at <= clock) { const f = t.f; t.f = null; f(); } },
     frame(n = 1) { for (let k = 0; k < n; k++) { clock += 1000 / 60; const fs = frames; frames = []; for (const f of fs) f(clock); } },
@@ -267,6 +536,133 @@ const swipeBy = (r, dx, dy, target = r.stage) => {
   r.advance(30);
   r.fire("pointerup", { pointerId: 1, clientX: 400 + dx, clientY: 200 + dy, target });
 };
+
+test("a tap elsewhere right after a swipe or a hold goes through; the gesture's own click, where its finger lifted, does not", () => {
+  // Reported 2026-11-23: the 400 ms in which the click after a gesture is passed over took the next real tap, a swipe making no click of
+  // its own: swipe the panel down, tap one of its buttons at once, and the tap did nothing.
+  const r = rig();
+  const touch = installTouch({ win: r.win, doc: r.doc });
+  touch.bind({ ui: r.ui, vm: r.vm, audio: r.audio, act: r.act });
+  swipeBy(r, 0, TOUCH.swipe + 5);                      // lifts at (400, 249)
+  r.advance(150);
+  assert.equal(r.fire("click", { clientX: 900, clientY: 60 }).stopped, false, "a button of the panel, 150 ms after the swipe that brought it");
+  assert.equal(r.fire("click", { clientX: 400, clientY: 250 }).stopped, false, "and nothing is left waiting for a click");
+  r.ui.panelOpen = false;
+  r.advance(1000);
+  swipeBy(r, 0, TOUCH.swipe + 5);
+  assert.equal(r.fire("click", { clientX: 405, clientY: 255 }).stopped, true, "a click where the finger lifted is the swipe's own");
+  r.ui.panelOpen = false;
+  r.advance(1000);
+  // a hold: its release makes a click where it was held
+  r.fire("pointerdown", { pointerId: 1, clientX: 300, clientY: 400 });
+  r.advance(TOUCH.hold + 20);
+  r.fire("pointerup", { pointerId: 1, clientX: 300, clientY: 400 });
+  assert.equal(r.fire("click", { clientX: 300, clientY: 400 }).stopped, true, "letting go does not advance the text");
+  r.advance(1000);
+  r.fire("pointerdown", { pointerId: 1, clientX: 300, clientY: 400 });
+  r.advance(TOUCH.hold + 20);
+  r.fire("pointerup", { pointerId: 1, clientX: 300, clientY: 400 });
+  r.advance(200);
+  assert.equal(r.fire("click", { clientX: 1200, clientY: 700 }).stopped, false, "a tap elsewhere 200 ms after a hold that made no click");
+  r.advance(1000);
+  // two fingers: where a click of theirs would land is not known, so the next one is passed over wherever it is, as before
+  r.fire("pointerdown", { pointerId: 1, clientX: 400, clientY: 300 });
+  r.advance(40);
+  r.fire("pointerdown", { pointerId: 2, clientX: 700, clientY: 300, isPrimary: false });
+  r.advance(60);
+  r.fire("pointerup", { pointerId: 2, clientX: 700, clientY: 300, isPrimary: false });
+  r.fire("pointerup", { pointerId: 1, clientX: 400, clientY: 300 });
+  assert.equal(r.fire("click", { clientX: 1500, clientY: 900 }).stopped, true);
+  assert.equal(r.fire("click", { clientX: 1500, clientY: 900 }).stopped, false);
+  // a click with no place (a key's, a script's) inside the time is passed over as before
+  r.advance(1000);
+  swipeBy(r, 0, TOUCH.swipe + 5);
+  assert.equal(r.fire("click").stopped, true);
+});
+
+test("a new tap at once after a swipe, a hold or two fingers goes through, even where the gesture's finger lifted: only a click before the next touch is passed over", () => {
+  // Reported 2026-11-23 (later): swipe the panel down and tap the button under the finger at once, and nothing happened; held a little
+  // longer, so that its click came after the 400 ms, it worked.
+  const r = rig();
+  const touch = installTouch({ win: r.win, doc: r.doc });
+  touch.bind({ ui: r.ui, vm: r.vm, audio: r.audio, act: r.act });
+  swipeBy(r, 0, TOUCH.swipe + 5);                      // lifts at (400, 249)
+  r.advance(50);
+  assert.equal(tapAt(r, r.stage, 400, 249).stopped, false, "a quick tap where the swipe's finger lifted");
+  r.ui.panelOpen = false;
+  r.advance(1000);
+  swipeBy(r, 0, TOUCH.swipe + 5);
+  assert.equal(r.fire("click", { clientX: 400, clientY: 249 }).stopped, true, "a click with no touch before it is still the swipe's own");
+  r.ui.panelOpen = false;
+  r.advance(1000);
+  // a hold, then a tap on the same place at once
+  r.fire("pointerdown", { pointerId: 1, clientX: 300, clientY: 400 });
+  r.advance(TOUCH.hold + 20);
+  r.fire("pointerup", { pointerId: 1, clientX: 300, clientY: 400 });
+  r.advance(40);
+  assert.equal(tapAt(r, r.stage, 300, 400).stopped, false, "a tap at once where a hold let go");
+  r.advance(1000);
+  // two fingers, then a tap
+  r.fire("pointerdown", { pointerId: 1, clientX: 400, clientY: 300 });
+  r.advance(40);
+  r.fire("pointerdown", { pointerId: 2, clientX: 700, clientY: 300, isPrimary: false });
+  r.advance(60);
+  r.fire("pointerup", { pointerId: 2, clientX: 700, clientY: 300, isPrimary: false });
+  r.fire("pointerup", { pointerId: 1, clientX: 400, clientY: 300 });
+  r.advance(40);
+  assert.equal(tapAt(r, r.stage, 400, 300).stopped, false, "a tap at once after two fingers");
+});
+
+test("a tap the browser makes no click of (Chrome drops one soon after a swipe) is clicked by the page, once, at its place", () => {
+  // Measured 2026-11-23 on a OnePlus in Chrome with real input: a tap about 200 ms after a swipe gave pointerdown and pointerup and no
+  // click, on any element; 350 ms after, a click. So the panel's button tapped quickly after swiping the panel down did nothing.
+  const r = rig();
+  r.win.MouseEvent = class { constructor(type, init) { Object.assign(this, init); this.type = type; } };
+  const touch = installTouch({ win: r.win, doc: r.doc });
+  touch.bind({ ui: r.ui, vm: r.vm, audio: r.audio, act: r.act });
+  const panel = new r.El(), btn = new r.El("button"), made = [];
+  panel.cls.add("modepanel"); panel.append(btn); r.stage.append(panel);
+  btn.dispatchEvent = (ev) => { made.push(ev); return !r.fire("click", { clientX: ev.clientX, clientY: ev.clientY, target: btn, isTrusted: false }).stopped; };
+  swipeBy(r, 0, TOUCH.swipe + 5);
+  r.advance(200);
+  r.fire("pointerdown", { pointerId: 1, clientX: 900, clientY: 60, target: btn });
+  r.fire("pointerup", { pointerId: 1, clientX: 900, clientY: 60, target: btn });   // and no click from the browser
+  r.advance(TOUCH.owed - 10);
+  assert.equal(made.length, 0, "not before the browser has had its time");
+  r.advance(20);
+  assert.equal(made.length, 1, "the page clicks the button");
+  assert.equal(made[0].type, "click");
+  assert.deepEqual([made[0].clientX, made[0].clientY, made[0].bubbles], [900, 60, true]);
+  assert.equal(r.fire("click", { clientX: 900, clientY: 60, target: btn }).stopped, true, "the browser's own click, late after all, is not a second press");
+  r.advance(1000);
+  // a tap the browser does click: nothing more
+  r.fire("pointerdown", { pointerId: 1, clientX: 900, clientY: 60, target: btn });
+  r.fire("pointerup", { pointerId: 1, clientX: 900, clientY: 60, target: btn });
+  r.advance(3);
+  assert.equal(r.fire("click", { clientX: 900, clientY: 60, target: btn }).stopped, false);
+  r.advance(1000);
+  assert.equal(made.length, 1);
+  // a swipe or a hold is no tap: nothing owed
+  swipeBy(r, 0, TOUCH.swipe + 5);
+  r.advance(1000);
+  r.fire("pointerdown", { pointerId: 1, clientX: 300, clientY: 400 });
+  r.advance(TOUCH.hold + 20);
+  r.fire("pointerup", { pointerId: 1, clientX: 300, clientY: 400 });
+  r.advance(1000);
+  assert.equal(made.length, 1);
+  // not on an iPhone or an iPad, where it was not measured
+  const ios = rig({ iphone: 3 });
+  ios.win.MouseEvent = r.win.MouseEvent;
+  const t2 = installTouch({ win: ios.win, doc: ios.doc });
+  t2.bind({ ui: ios.ui, vm: ios.vm, audio: ios.audio, act: ios.act });
+  const b2 = new ios.El("button"), made2 = [];
+  b2.dispatchEvent = (ev) => { made2.push(ev); return true; };
+  ios.stage.append(b2);
+  ios.fire("pointerdown", { pointerId: 1, clientX: 900, clientY: 60, target: b2 });
+  ios.fire("pointerup", { pointerId: 1, clientX: 900, clientY: 60, target: b2 });
+  ios.advance(1000);
+  assert.equal(made2.length, 0);
+});
 
 test("on the story a swipe down brings the control panel, a swipe up the log (or sends the panel up), and the click after either is passed over", () => {
   const r = rig();
@@ -307,6 +703,29 @@ test("on the story a swipe down brings the control panel, a swipe up the log (or
   r.ui.screen = "system"; swipeBy(r, 0, TOUCH.swipe + 5); r.ui.screen = null;
   r.movie = true; swipeBy(r, 0, TOUCH.swipe + 5); r.movie = false;
   assert.deepEqual(r.calls.filter((c) => c !== "start"), []);
+});
+
+test("on an iPhone a finger travels as far on the glass as anywhere: a swipe is three times the pixels, and the page says so to its style sheet", () => {
+  const r = rig({ w: 2532, h: 1170, iphone: 3 });
+  const touch = installTouch({ win: r.win, doc: r.doc });
+  assert.equal(touch.unit, 3);
+  assert.equal(r.html.style["--unit"], "3");
+  assert.match(r.meta.content, /initial-scale=0\.3333333333333333,/);
+  touch.bind({ ui: r.ui, vm: r.vm, audio: r.audio, act: r.act });
+  r.calls.length = 0;
+  swipeBy(r, 0, TOUCH.swipe * 2);   // (two thirds of a swipe's length on the glass)
+  assert.deepEqual(r.calls.filter((c) => c !== "start"), [], "not yet a swipe, and no longer a tap");
+  r.advance(1000);
+  swipeBy(r, 0, TOUCH.swipe * 3 + 5);
+  assert.deepEqual(r.calls.filter((c) => c !== "start"), ["panel true"]);
+  // any other touch device: as it was, and nothing is set
+  const a = rig();
+  const plain = installTouch({ win: a.win, doc: a.doc });
+  assert.equal(plain.unit, 1);
+  assert.equal(a.html.style["--unit"], undefined);
+  assert.equal(a.meta.content, VIEWPORT);
+  // a mouse: no touch layer, no scale
+  assert.equal(installTouch({ win: { ...media(() => false), navigator: IPHONE, devicePixelRatio: 3 }, doc: {} }).unit, 1);
 });
 
 test("a tap at the top of the story's picture brings the panel; anywhere else it is the story's", () => {
@@ -455,7 +874,9 @@ test("the Back button is the game's own, in touch.js only: it slides in while a 
   const touch = installTouch({ win: r.win, doc: r.doc });
   touch.bind({ ui: r.ui, vm: r.vm, audio: r.audio, act: r.act });
   const back = r.byId("touch-back");
-  assert.match(back.style.cssText, /left:1640px;top:952px;width:280px;height:128px;background-image:url\("\/assets\/ui\/DISP_PARTS_JA\/back_btn\.webp"\);/);
+  // (the picture is the style sheet's, so that a language's own plate replaces it: "Назад", not "Back", in Russian; lang.js localizeStyles)
+  assert.equal(back.style.cssText, "left:1640px;top:952px;width:280px;height:128px;");
+  assert.match(source("touch.css"), /html\.touch #touch-back \{[^}]*background-image: url\("\/assets\/ui\/DISP_PARTS_JA\/back_btn\.webp"\);/);
   assert.equal(back.style.backgroundPosition, "-8px -16px");
   r.frame(5);
   assert.equal(back.style.pointerEvents, "none", "the story has no Back");
@@ -737,6 +1158,10 @@ test("the title, the column, the config and the lists are laid out for a finger 
   // (the light is added over the page itself, not inside the logo's box, where it would add to nothing)
   assert.match(ui, /this\.titleLogoLayer\(boxed\("t-logo"\), \{ lumi: true, over: page \}\)/);
   assert.match(css, /html\.touch \.t-lumi \{ transform-origin: 240px -480px; transform: translateY\(-48px\) scale\(\.7\); \}/);
+  // The Russian logo's lettering is the canvas's lower 311 rows: twice the scale, its foot where the others' is, its head on the screen
+  assert.match(css, /html\.touch\[lang="ru"\] \.t-logo \{ transform-origin: 960px 720px; transform: translateY\(-242px\) scale\(1\.4\); \}/);
+  assert.match(css, /html\.touch\[lang="ru"\] \.t-lumi \{ transform-origin: 240px 168px; transform: translateY\(-242px\) scale\(1\.4\); \}/);
+  assert.ok(Math.abs((720 - 242) - (72 - T.title.logoUp + 648 * T.title.logo)) < 1 && 720 - 242 - 311 * 1.4 > 0);
   // the column: the same buttons, 112 px apart
   assert.equal(T.columnStep, 112);
   assert.match(ui, /const gap = this\.touch \? TOUCH\.columnStep - M\.step : 0;/);
@@ -788,19 +1213,21 @@ test("Firefox on Android draws a movie's own element: painted to a canvas its fr
   assert.match(main, /const paintsNothing = \/Android\/i\.test\(navigator\.userAgent \|\| ""\);\nfunction paintMovie\(v\) \{\n  stopPaintingMovie\(v\);   \/\/ nothing of the last movie\n  if \(paintsNothing\) return;/);
 });
 
-test("the opening page on a touch device: its four plates in one row in the strip's middle, and how to play by touch under PLAY ONLINE's prompt", async () => {
+test("the opening page on a touch device: its six plates three over three in the strip's middle, and how to play by touch under PLAY ONLINE's prompt", async () => {
   const { TOUCH_INTRO } = await import("../../web/app/js/welcome.js");
   const { TABS, PLAY } = await import("../../web/app/js/home.js");
   const h = source("js/home.js"), B = TOUCH.bar, H = TOUCH.home;
-  assert.equal(TABS.length, 4);
-  assert.match(h, /const blocks = T && k === PLAY \? \[\.\.\.kept, \.\.\.TOUCH_INTRO\] : kept;/);
+  assert.equal(TABS.length, 6);
+  assert.equal(H.cols, 3, "three plates over three");
+  assert.match(h, /const blocks = T && k === PLAY && n === 0 \? \[\.\.\.kept, \.\.\.TOUCH_INTRO\] : kept;/);
   assert.match(h, /const accel = T \? "on" : glAccel\(\);/, "no hardware acceleration notice by touch");
   assert.deepEqual(TABS[PLAY].sections.at(-1).blocks.at(-1), ["press"], "the prompt before the notes");
   assert.equal(TOUCH_INTRO[0][0], "h");
   assert.match(TOUCH_INTRO[1], /Swipe down .* up for the log.* fast forward.* two fingers.* Back button/);
-  const width = H.pitch * (TABS.length - 1) + B.w * B.scale, x0 = Math.round((1920 - width) / 2);
+  const width = H.pitch * (H.cols - 1) + B.w * B.scale, x0 = Math.round((1920 - width) / 2);
   assert.ok(x0 > 0 && H.pitch > B.w * B.scale, "inside the strip, no plate over the next");
-  assert.ok(H.y + B.h * B.scale <= H.height);
-  assert.match(source("touch.css"), /html\.touch \.hm-scroll \{ top: 150px; height: 930px; \}/);
-  assert.match(source("touch.css"), /html\.touch \.modepanel\.hm \{ height: 150px;/);
+  assert.ok(H.y + H.rowPitch + B.h * B.scale <= H.height);
+  assert.match(source("touch.css"), /html\.touch \.hm-scroll \{ top: 266px; height: 814px; \}/);
+  assert.match(source("touch.css"), /html\.touch \.modepanel\.hm \{ height: 266px;/);
+  assert.equal(H.height, 266);
 });

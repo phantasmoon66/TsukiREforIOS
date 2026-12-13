@@ -2,7 +2,7 @@
 
 The Tsukihime remake, *Tsukihime -A piece of blue glass moon-*, as an iPhone app. It is [TsukiREbuild](https://github.com/waifwu/TsukiREbuild), the game's engine rewritten in JavaScript and WebGL2 and playing the game's own scripts, pictures, voices, music and movies, inside a thin native shell. The app is for sideloading with a free Apple ID; it is not on the App Store. It needs iOS 18 or newer and plays in landscape, by touch.
 
-**[⬇ Download Tsukihime-unsigned.ipa](https://github.com/SEMSEM66/TREIOS/releases/download/ios-latest/Tsukihime-unsigned.ipa)** (10 MB) · [the release it comes from](https://github.com/SEMSEM66/TREIOS/releases/tag/ios-latest)
+**[⬇ Download Tsukihime-unsigned.ipa](https://github.com/phantasmoon66/TsukiREforIOS/releases/download/ios-latest/Tsukihime-unsigned.ipa)** (10 MB) · [the release it comes from](https://github.com/phantasmoon66/TsukiREforIOS/releases/tag/ios-latest)
 
 > An unofficial, non-commercial fan project, not affiliated with TYPE-MOON or Aniplex. Please support the official release.
 
@@ -120,11 +120,11 @@ The app keeps its own log: the exact iOS version, model and chip, the page's err
 | `web-dev/tools/` | `build_ios_packs.py` cuts `web/assets` into the packs the app downloads. `check_assets.py`, with `needed.py` and `build_packs.py`, says whether `web/assets` is complete. `build_animations.py` is upstream's exporter of the motion tracks, kept because a test reads it. |
 | `.github/workflows/ios.yml` | Tests, builds and publishes all of it. |
 
-GitHub Actions builds the app, with no Mac and no signing. A push to the `ios` branch runs the engine tests and the asset check, cuts the asset packs, builds the app and runs it in the simulators, and leaves the unsigned IPA and the packs on the release [`ios-latest`](https://github.com/SEMSEM66/TREIOS/releases/tag/ios-latest).
+GitHub Actions builds the app, with no Mac and no signing. A push to the `ios` branch runs the engine tests and the asset check, cuts the asset packs, builds the app and runs it in the simulators, and publishes the unsigned IPA on the release [`ios-latest`](https://github.com/phantasmoon66/TsukiREforIOS/releases/tag/ios-latest) and the asset packs on [`ios-assets`](https://github.com/phantasmoon66/TsukiREforIOS/releases/tag/ios-assets).
 
 The tests need Node.js and no packages: `node --test web-dev/tests/*.test.mjs`. The asset check: `python3 web-dev/ios/ci/check_assets_repo.py`.
 
-`web/app` is upstream's engine with two small additions for the app: its address in `home.js`, so that it opens on the game, and `?resume` in `main.js`, which goes straight to the newest save. It is otherwise unchanged, so it still carries the website's opening page, which the app never shows.
+`web/app` is upstream's engine with small iOS integrations: `tsukihime.ios` / `iosHost` in `apphost.js` (opening the 5-tab app home screen with Switch `savedata000` Export/Import, 100% / Ciel-route starter saves, and on-demand language packs via `LangPacks.swift`), language-only `update.js` mode (so iOS app updates stay via IPA sideloading), and `?resume` in `main.js` / `home.js`, which goes straight to the newest save after iOS reloads the page.
 
 What is not here is upstream's, at [waifwu/TsukiREbuild](https://github.com/waifwu/TsukiREbuild): the website, the Android app and the Windows, macOS and Linux app, the tools that convert a game dump into `web/assets`, the parity audit and the research behind the port. The tests' comments that name `web-dev/audit` mean the one there.
 

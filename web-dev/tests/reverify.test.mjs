@@ -711,12 +711,14 @@ function textDom() {
     after() {}
     get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
     set textContent(t) { this._text = t; this.children = []; }
-    closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
+    // a tag, a class or a list of them ("rt, .rt"): what textbox.js asks of the page
+    matches(sel) { return this.tag !== "#text" && sel.split(",").map((s) => s.trim()).some((s) => (s[0] === "." ? this.classList.contains(s.slice(1)) : this.tag === s)); }
+    closest(sel) { for (let n = this; n; n = n.parent) if (n.matches(sel)) return n; return null; }
     all(test) { const out = [], walk = (n) => { for (const c of n.children) { if (test(c)) out.push(c); walk(c); } }; walk(this); return out; }
     querySelectorAll(sel) {
-      if (sel === "rt .ch") return this.all((c) => c.tag !== "#text" && c.classList.contains("ch") && c.closest("rt"));
-      if (sel[0] === ".") return this.all((c) => c.tag !== "#text" && c.classList.contains(sel.slice(1)));
-      return this.all((c) => c.tag === sel);
+      const inside = /^(?::is\((.+)\)|(\S+)) \.ch$/.exec(sel);   // "rt .ch", ":is(rt, .rt) .ch": the letters inside one
+      if (inside) return this.all((c) => c.matches(".ch") && c.closest(inside[1] || inside[2]));
+      return this.all((c) => c.matches(sel));
     }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     getClientRects() { return []; }
@@ -1975,7 +1977,9 @@ test("N2-208, N2-209, N2-28: the skip toggle and the fast-forward key are the ga
   // the key is seen wherever the game is, and its release goes back to the toggle
   assert.match(main, /if \(isFastKey\(e\)\) fastForwardKey\(true\);\n  if \(ui\.open\) return;/);   // the Fast forward key of the map (Ctrl)
   assert.match(main, /if \(isFastKey\(e\)\) fastForwardKey\(false\);/);
-  assert.match(main, /if \(btn === "ZR"\) \{ fastForwardKey\(down\); return; \}/);
+  assert.match(main, /fastForward: fastForwardKey/);
+  const gamepad = readFileSync(new URL("../../web/app/js/gamepad.js", import.meta.url), "utf8");
+  assert.match(gamepad, /if \(btn === "rt" && !ctx\.menus\) \{[\s\S]*?ctx\.fastForward\?\.\(true\)/);
   // the system menu turns the toggle off (0x40ed0 at 0x421ac), from the key and the right click
   assert.match(main, /function systemMenu\(row = null\) \{\n  setSkip\(false\);\n  ui\.system\(/);
   assert.equal([...main.matchAll(/ui\.system\(/g)].length, 1);
@@ -2547,7 +2551,7 @@ test("Item 11 (0x62a40): STCP's depth waits for the next commit on a picture alr
   vm.op_STCP("3", "0");
   assert.equal(l.z, 30);                                   // still drawn: 0x3bba0 sorts the record's table, which only a commit writes (0x32450)
   assert.equal(l.zNext, 0);
-  assert.ok(drawn({ ...l, ready: {} }, { alpha: 1 }));
+  assert.ok(drawn({ ...l, ready: { tex: {} } }, { alpha: 1 }));
   assert.equal(vm.snapshot().layers.find((d) => d.id === 3).z, 0);   // a save holds the state
   // STCH from the number as a source copies the state's depth, as SCH2 keeps it
   vm.op_SCH2("5", "img0001", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "3");
@@ -2588,7 +2592,7 @@ test("Item 11 (0xa0a90, 0x3bba0, 0x391a0): no mipmaps on pictures, the speed lin
   const src = readFileSync(new URL("../../web/app/js/renderer.js", import.meta.url), "utf8");
   const css = readFileSync(new URL("../../web/app/style.css", import.meta.url), "utf8");
   // a picture drawn smaller than stored is sampled bilinearly from the full picture (a native frame of IMG2472 at a quarter size)
-  const load = src.slice(src.indexOf("  load(name) {"), src.indexOf("  evict(keep) {"));
+  const load = src.slice(src.indexOf("  load(name, ahead = false) {"), src.indexOf("  evict(all = false, incoming = 0) {"));   // (the texture itself is made in upload, between the two)
   assert.match(load, /TEXTURE_MIN_FILTER, gl\.LINEAR\)/);
   assert.doesNotMatch(load, /generateMipmap|LINEAR_MIPMAP/);
   // the split, then the lines (the window's task draws them: priority 80 against the split's 60)

@@ -1,10 +1,12 @@
 // preload.js - what is read before it is asked for. A port addition: the game reads from its own archives, where a browser fetches each file and the
 // first use of one would wait for it. Three parts: a queue that reads the most pressing first; the start-up list, begun while the first page (or the logo)
 // is up; and the look-ahead, which reads what the script is coming to and gets its movies ready.
-// Nothing here is waited for by the game: what has not arrived when it is wanted is read then, as before.
+// The game waits for none of these: what has not arrived when it is wanted is read then, as before. The one thing it does wait for is the last part,
+// a scene's pictures: every picture a script shows is read before the script starts, the story standing still under the game's "Loading" meanwhile.
 import { streamOf } from "./audio.js";
 import { grainSample } from "./screenfx.js";
 import { titleMusic, titleVariant } from "./uifx.js";
+import { LANG, asset } from "./lang.js";
 
 // What a job is for, most pressing first: the screen that comes next; the story's own screen; the menus over it; the gallery.
 export const RANK = { next: 0, story: 1, menus: 2, extras: 3 };
@@ -15,14 +17,25 @@ const MOVIES = 2;         // movies kept ready at once
 const NEAR = 300, FAR = 2500;
 const STRIDE = 24;        // commands the script has to move on before it is read ahead again
 const AHEAD = { pictures: 8, voices: 6, sounds: 6, music: 1, movies: MOVIES, jumps: 6 };   // new reads one pass may start
+// A scene's pictures (scene): how many files are read at once, the scripts after this one whose pictures are read once this one's are, and the
+// waits before a file that did not come is asked for again (one that is not there at all is not asked for twice).
+const SCENE = { lanes: 8, next: 3, again: [1000, 2000, 4000] };
+// The text window's styles a scene after this one names are read ahead as textures only when they are this few: a story scene names one or
+// two, a Ciel-sensei corner up to sixteen (50 MiB), which wait for the corner's own start instead of being held through the scene before it.
+const WINDOWS_AHEAD = 2;
 
 const pack = (name, list) => list.split(" ").map((n) => `${name}/${n}`);
 // The interface's pictures (assets/ui), in the order a player can come to them. The CG grid's sheet is gallery.js's own (preloadGallery).
 export const ART = {
+  // the title (ui.js titleMenu, with its stage's own still, title_bg1-4) and the notice a later boot shows before it (ui.js notice); not extra_menu_ja,
+  // whose GALLERY submenu never shows in this build (uifx.js)
   title: [
-    ...pack("TITLE_PARTS_JA", "title_bg0 title_titlelog titlemenu titlemenu_lumi titlemenu__c_type-moon press_start logoparticle_all extra_menu_ja caution1_1920x1080 caution_UpRGB__scale__x1_500000_"),
-    ...pack("PARTS", "caution2_1920x1080 caution1_1920x1080 caution_UpRGB__scale__x1_500000_"),
+    ...pack("TITLE_PARTS_JA", "title_titlelog titlemenu titlemenu_lumi titlemenu__c_type-moon logoparticle_all"),
+    "PARTS/caution2_1920x1080",
   ],
+  // the first launch's own title (ui.js title: title_bg0 and its prompt) and the two cautions after it (ui.js cautions), which no later boot shows: not
+  // read once the prologue has started (a returning player, or a loaded save such as the 100% one)
+  firstTitle: pack("TITLE_PARTS_JA", "title_bg0 press_start caution_UpRGB__scale__x1_500000_ caution1_1920x1080"),
   // the text window and its marks, the notices, the choices and the questions
   story: [
     ...pack("DISP_PARTS_JA", "txtwindow01-1920 bf_with_edge68x68_2 lineBreak_a pageBreak_a pageBreak_ciel_a-1920x1080 popup_ja mode_disp mode_ring_1 mode_help tw___________ dialog_win dialog_btn_ja"),
@@ -48,10 +61,17 @@ export const GL_ART = {
   story: ["DISP_PARTS_JA/txtwindow01-1920"],
   menus: [...SIZES.flatMap((n) => pack("BORDER_PARTS", `alphagradation${n} alphagradation${n}_2 alphagradation_inv${n}`)), "EFFECT_PARTS/FocusLine"],
 };
-const FONTS = ['40px "SeuratPro"', "16px Inter"];
+// The faces the screens' words are set in, asked for with them. English: the balloons' SeuratPro (the story's own text is in a system face) and the
+// gallery's Inter, with the story's screen. Japanese (style.css html.ja): the original's text face TsukuMin with the story's screen, for its first line;
+// with the menus, its balloon face (SeuratProJa: only the Ciel-sensei corners have balloons) and TsukuGo, which sets the Japanese in the notes, the
+// flowchart and the gallery. All three hide their words until they are in (font-display: block), and the translation's SeuratPro is not used there.
+// Chinese (html.zh): the same three, the Chinese patch's own (TsukuMinZh, SeuratProZh, TsukuGoZh, from zh/fonts). lang: "en", "ja", "zh" (true: "ja").
+export const fontsFor = (lang) => (lang === "zh" ? { story: ['45.6px "TsukuMinZh"', "16px Inter"], menus: ['45.6px "SeuratProZh"', '24px "TsukuGoZh"'] }
+  : lang === "ja" || lang === true ? { story: ['45.6px "TsukuMin"', "16px Inter"], menus: ['45.6px "SeuratProJa"', '24px "TsukuGo"'] }
+  : { story: ['40px "SeuratPro"', "16px Inter"], menus: [] });
 const SYS_SOUNDS = 9;
 
-export const movieUrl = (name) => `/assets/movie/${name}.mp4`;   // (main.js reads the movies' addresses from here too)
+export const movieUrl = (name) => asset(`/assets/movie/${name}.mp4`);   // (main.js reads the movies' addresses from here too)
 const ruleName = (n) => `RULE_${String(n).padStart(2, "0")}`;
 function unload(v) {
   try { v.removeAttribute("src"); v.load(); } catch { /* gone already */ }
@@ -59,8 +79,8 @@ function unload(v) {
 
 export class Preloader {
   // page: the document (none outside a browser); Picture: its Image.
-  constructor({ vm, gfx, audio, page = globalThis.document, Picture = globalThis.Image, lanes = LANES }) {
-    Object.assign(this, { vm, gfx, audio, page, Picture, lanes });
+  constructor({ vm, gfx, audio, page = globalThis.document, Picture = globalThis.Image, lanes = LANES, fonts = fontsFor(LANG) }) {
+    Object.assign(this, { vm, gfx, audio, page, Picture, lanes, fonts });
     this.jobs = new Map();     // key -> { rank, n, start, running }: waiting or being read
     this.count = 0;
     this.active = 0;
@@ -70,6 +90,8 @@ export class Preloader {
     this.asked = [0, 0, 0, 0]; // jobs taken on so far, by the rank they came with
     this.read = [0, 0, 0, 0];  // ... and of them, those that have ended
     this.scans = 0;            // scripts being fetched to be read ahead: their jobs are still to come
+    this.sceneRun = 0;         // counts the scenes started: an earlier one's reads of what follows it stop
+    this.sceneWait = null;     // the scene being waited for: { all, read } (sceneProgress)
   }
 
   // ---- the queue ----------------------------------------------------------------------------------------------
@@ -134,7 +156,7 @@ export class Preloader {
     return this.add(rank, `art ${path}`, () => {
       const img = new this.Picture();
       this.kept.set(path, img);
-      img.src = `/assets/ui/${path}.webp`;
+      img.src = asset(`/assets/ui/${path}.webp`);
       return img.decode ? img.decode() : null;
     });
   }
@@ -149,7 +171,7 @@ export class Preloader {
   picture(rank, name) {
     const key = String(name).toUpperCase();
     if (!this.gfx.images?.[key] || this.gfx.tex.has(key)) return false;
-    return this.add(rank, `img ${key}`, () => this.gfx.load(key));
+    return this.add(rank, `img ${key}`, () => this.gfx.load(key, true));   // (read ahead: the story's own pictures go before it, renderer.js turn)
   }
 
   // A sound, decoded.
@@ -199,7 +221,7 @@ export class Preloader {
   // Then, in order: the story's screen and the story's first commands; the menus; the gallery.
   startup({ firstLaunch = false, stage = 0, scene = false } = {}) {
     const { vm } = this, variant = titleVariant(stage);
-    const title = (rank) => { for (const p of [...ART.title, `TITLE_PARTS_JA/title_bg${variant}`]) this.art(rank, p); };
+    const title = (rank) => { for (const p of [...(firstLaunch ? ART.firstTitle : []), ...ART.title, `TITLE_PARTS_JA/title_bg${variant}`]) this.art(rank, p); };
     for (let n = 0; n < SYS_SOUNDS; n++) this.sound(RANK.next, `/assets/sys/${n}.ogg`);
     if (!scene) {
       // the opening (main.js newGame), whose title after it has no movie; else the logo, then the title with its own
@@ -210,15 +232,17 @@ export class Preloader {
     }
     for (const p of ART.story) this.art(RANK.story, p);
     for (const p of GL_ART.story) this.glArt(RANK.story, p);
-    for (const f of FONTS) this.font(RANK.story, f);
+    for (const f of this.fonts.story) this.font(RANK.story, f);
     if (!scene) {
       if (firstLaunch) title(RANK.story);
       this.from(vm.index.start, RANK.story, { movies: 0 });   // New Game; its movies wait until the story is there (the look-ahead)
     }
     for (const p of ART.menus) this.art(RANK.menus, p);
+    for (const f of this.fonts.menus) this.font(RANK.menus, f);
     // the balloons and the other windows (system.json windows): the page's copy and the renderer's
     const windows = (vm.system?.windows?.styles || []).map((s) => `DISP_PARTS_JA/${s[0]}`);
-    for (const p of windows) { this.art(RANK.menus, p); this.glArt(RANK.menus, p); }
+    // (their textures only for the scene that shows them, where an iPhone or an iPad is spared them: memory.js windows, sceneWindows)
+    for (const p of windows) { this.art(RANK.menus, p); if (!this.gfx.plan?.windows) this.glArt(RANK.menus, p); }
     for (const p of GL_ART.menus) this.glArt(RANK.menus, p);
     for (const p of ART.gallery) this.art(RANK.extras, p);
   }
@@ -293,4 +317,123 @@ export class Preloader {
       default:
     }
   }
+
+  // ---- a scene's pictures ---------------------------------------------------------------------------------------
+  // The pictures a script's commands name from `pc` to its end, branches and all: the layers' pictures and the rule pictures of its
+  // transitions and wipes. Only those the game has (a name with no picture is no picture: vm.js setPicture).
+  scenePictures(script, pc = 0) {
+    const out = new Set(), images = this.gfx.images || {}, ops = script.ops;
+    const add = (name) => { const key = String(name).toUpperCase(); if (images[key]) out.add(key); };
+    for (let i = pc; i < ops.length; i++) {
+      const o = ops[i];
+      if (o[0] === "STCH" || o[0] === "SCH2" || o[0] === "SPFC" || o[0] === "SPRD") { if (o[2]) add(o[2]); }
+      else if (o[0] === "FADS") { if (o[1] === "2" && Number(o[3]) > 0) add(ruleName(Number(o[3]))); }
+      else if (o[0] === "STTR") { if (Number(o[2]) >= 1 && Number(o[2]) <= 49) add(ruleName(Number(o[2]))); }
+    }
+    return out;
+  }
+
+  // ---- the text window's styles (memory.js windows) ----------------------------------------------------------------
+  // The window's picture is one of 33 styles (system.json windows.styles: three full windows, thirty of Ciel-sensei's balloons), which the
+  // renderer draws from a texture of its own: 95 MiB for all of them, read at start and kept, where a scene shows one or two (and a
+  // Ciel-sensei corner up to 16). The style is variable F1105, a second balloon's F1111, and every write to either in the 549 scripts is
+  // `WKST F1105 eq <number>` (checked 2026-11-22), so the styles a script can show are the one it starts with and those it names.
+  windowPath(n) {
+    const s = this.vm.system?.windows?.styles?.[Number(n)];
+    return s?.[0] ? `DISP_PARTS_JA/${s[0]}` : null;
+  }
+  sceneWindows(script, pc = 0) {
+    const out = new Set(), vm = this.vm, ops = script.ops;
+    const add = (n) => { const p = this.windowPath(n); if (p) out.add(p); };
+    add(vm.getVar?.("F1105"));
+    add(vm.getVar?.("F1111"));
+    for (let i = pc; i < ops.length; i++) {
+      const o = ops[i];
+      if (o[0] === "WKST" && (o[1] === "F1105" || o[1] === "F1111") && o[2] === "eq") add(o[3]);
+    }
+    return out;
+  }
+  // The scene's styles as textures: asked for, the other styles' let go, and a promise for those not in yet (null when they all are).
+  // The one the story's own screen always has (GL_ART.story) is not a style to let go of.
+  windows(script, pc) {
+    const gfx = this.gfx, need = this.sceneWindows(script, pc);
+    const styles = this.vm.system?.windows?.styles || [];
+    for (let n = 0; n < styles.length; n++) {
+      const p = this.windowPath(n);
+      if (p && !need.has(p) && !GL_ART.story.includes(p) && gfx.ui?.has(p)) gfx.uiDrop?.(p);
+    }
+    const coming = [];
+    for (const p of need) if (!gfx.uiTexture(p)) coming.push(gfx.ui?.get(p)?.loaded);
+    return coming.length ? Promise.all(coming) : null;
+  }
+
+  // A few files at a time, each tried again if it did not come. Resolves when every one has come or been given up; `each` is called as each ends.
+  readFiles(keys, alive = () => true, each = () => {}) {
+    const list = [...keys].filter((k) => !this.gfx.hasFile(k)), wait = this.wait || ((ms) => new Promise((res) => setTimeout(res, ms)));
+    let at = 0;
+    const lane = async () => {
+      while (at < list.length && alive()) {
+        const key = list[at++];
+        for (let tries = 0; alive(); tries++) {
+          try { await this.gfx.file(key, true); break; } catch (e) {
+            if (e?.missing || tries >= SCENE.again.length) break;   // its user reports it (vm.js setImage)
+            await wait(SCENE.again[tries]);
+          }
+        }
+        each(key);
+      }
+    };
+    return Promise.all(Array.from({ length: Math.min(SCENE.lanes, list.length) }, lane));
+  }
+
+  // Called before a script's first command runs (vm.js sceneReady), and where a run that draws nothing ends inside one. Returns null when
+  // every picture from there on has been read, else a promise for that. The files are kept as they came (renderer.js file) until the next
+  // scene's are asked for, so the story has them whatever becomes of the browser's own copy; its textures are still made as it comes to them
+  // (the look-ahead, and vm.js commit), a scene's pictures being far more than a GPU holds at once.
+  // Once they are in, the scripts this one jumps to are read the same way, so that the scene after it starts without a wait.
+  scene(script, pc = 0) {
+    const run = ++this.sceneRun, gfx = this.gfx;
+    if (!gfx.file) return null;
+    const names = this.scenePictures(script, pc), keep = new Set(names);
+    gfx.keepFiles(keep);
+    const alive = () => run === this.sceneRun;
+    const state = { all: names.size, read: 0 };
+    for (const k of names) if (gfx.hasFile(k)) state.read++;
+    const after = () => { if (alive()) this.sceneNext(script, pc, keep, alive); };
+    // (the text window's styles the scene shows, as textures: waited for with its pictures' files)
+    const wins = gfx.plan?.windows && gfx.uiTexture ? this.windows(script, pc) : null;
+    if (state.read === state.all) { after(); return wins; }
+    this.sceneWait = state;
+    const files = this.readFiles(names, alive, () => { state.read++; }).then(() => { if (this.sceneWait === state) this.sceneWait = null; after(); });
+    return wins ? Promise.all([files, wins]) : files;
+  }
+  // How far along the scene being waited for is (0 - 1), for the "Loading" window; null when none is.
+  sceneProgress() {
+    const s = this.sceneWait;
+    return s ? (s.all ? Math.min(1, s.read / s.all) : 1) : null;
+  }
+
+  // The scripts the scene can go on to (its JUMPs from `pc` on, in their order, the first few), one after another.
+  async sceneNext(script, pc, keep, alive) {
+    const vm = this.vm, seen = new Set(), ops = script.ops;
+    for (let i = pc; i < ops.length && seen.size < SCENE.next && alive(); i++) {
+      const o = ops[i], t = o[0] === "JUMP" ? vm.index.jump[o[1]] : undefined, key = `${t} ${o[2] || ""}`;
+      if (t === undefined || seen.has(key)) continue;
+      seen.add(key);
+      let next = null;
+      try { next = await vm.getScript(t); } catch { continue; }
+      if (!alive()) return;
+      const from = (o[2] && next.labels?.[o[2]]) || 0;
+      const names = this.scenePictures(next, from);
+      for (const k of names) keep.add(k);   // (the set keepFiles was given: only a later scene lets these go)
+      await this.readFiles(names, alive);
+      if (!alive()) return;
+      // its window styles too, where they are few, so that it starts without a wait (the scene that does not show them lets them go)
+      if (this.gfx.plan?.windows && this.gfx.uiTexture) {
+        const more = [...this.sceneWindows(next, from)].filter((p) => !this.gfx.ui?.has(p));
+        if (more.length <= WINDOWS_AHEAD) for (const p of more) this.gfx.uiTexture(p);
+      }
+    }
+  }
 }
+

@@ -6,10 +6,10 @@ The app is a thin native shell around `web/app`, upstream's engine. It is built 
 
 The IPA does not carry the game's files. At 2.7 GB they are over what a GitHub release holds in one file, and a sideloaded app is signed and installed again every 7 days. The IPA is about 10 MB; on its first launch the app downloads the files once (2.8 GB, Wi-Fi), and from then on the game plays with no connection.
 
-GitHub Actions builds everything, with no Mac and no signing: every push to the `ios` branch leaves, on the release [`ios-latest`](../../../../releases/tag/ios-latest):
+GitHub Actions builds everything, with no Mac and no signing: every push to the `ios` branch publishes:
 
-- `Tsukihime-unsigned.ipa`, the app;
-- `index.json` and the `assets-*.part` files, the asset packs the app downloads.
+- `Tsukihime-unsigned.ipa`, the app, on the latest release [`ios-latest`](../../../../releases/tag/ios-latest);
+- `index.json` and the `assets-*.part` files, the asset packs the app downloads, on the [`ios-assets`](../../../../releases/tag/ios-assets) pre-release.
 
 ## Checking it on an iPhone
 
@@ -39,7 +39,7 @@ web-dev/ios/build_ipa.sh --sim         # build/Tsukihime-sim.app, for the iOS Si
 python3 web-dev/tools/build_ios_packs.py   # build/packs: index.json and the parts
 ```
 
-`build_ipa.sh` needs a Mac with Xcode and XcodeGen (`brew install xcodegen`); the Xcode project is generated from `project.yml` and is not in the repository. It signs nothing. `--asset-url` sets where the app looks for the packs (the folder that holds `index.json`); CI sets it to this repository's `ios-latest` release. `--no-debug-ui` leaves the debug menu out.
+`build_ipa.sh` needs a Mac with Xcode and XcodeGen (`brew install xcodegen`); the Xcode project is generated from `project.yml` and is not in the repository. It signs nothing. `--asset-url` sets where the app looks for the packs (the folder that holds `index.json`); CI sets it to this repository's `ios-assets` pre-release. `--no-debug-ui` leaves the debug menu out.
 
 `.github/workflows/ios.yml` is the same thing on GitHub's runners: the engine tests and the asset check on Linux, the packs and the probe's clips on Linux, then the app on macOS, where it is also run in iPhone 16 simulators on iOS 18, 26 and 27: the compat probe, the game, a memory warning and an ended page, a scene that opens with a movie, and a download from the release that is cut short and taken up again. `ci/check_run.py` checks what each run left and fails the job if something that must hold does not. The app's own pictures of the game, the logs and the probe's results are the workflow's artifacts.
 
@@ -52,7 +52,7 @@ The app fetches `index.json`, then each part it does not have: downloaded to a t
 ## How it works
 
 - `GameViewController.swift` opens a `WKWebView` at `app://tsukihime.ios/`, a name that never reaches the network, as upstream's desktop app does with `app://tsukihime.desktop/`. `SchemeHandler.swift` answers every request to it from files: `web/app` from the app bundle, `/assets/...` from the downloaded files, with byte ranges (206) for the movies. Any other address is refused; a link the player taps opens in Safari.
-- `web/app` is used as it is. `home.js` knows the app's address, so the app opens on the game and not on the site's opening page. `bridge.js` is added to the page by the app and is not part of `web/app`: it sends the console to the log, mirrors `localStorage` to a file, and passes a movie that neither plays nor fails.
+- `web/app` is upstream's engine wired to iOS through `apphost.js` (`tsukihime.ios` / `iosHost`): the app opens on the 5-tab opening page (**ABOUT**, **SAVE DATA** with Switch `savedata000` Export/Import via Files, **LANGUAGE** with on-demand language packs served by `LangPacks.swift`, **EXTRAS**, and **PLAY**), while `?resume` skips straight to the newest save. `bridge.js` is injected by the app before page scripts run: it exposes `window.iosHost`, forwards console/errors to the debug log, mirrors `localStorage` to a file, scales fallback safe-area insets for `fitPage()`, handles unrecoverable WebGL context loss, and passes stalled movies.
 - Landscape only, no status bar, the home indicator hidden or dimmed, the screen kept on. Movies play inline and sound needs no first tap. The audio session is `playback`, so the ring/silent switch does not mute the game.
 - Going to the background calls `appSuspend()` in `main.js`, as upstream's Android app does. A memory warning calls it too. If iOS ends the page's process, the app loads the page again with `?resume`, which goes straight to the newest save.
 

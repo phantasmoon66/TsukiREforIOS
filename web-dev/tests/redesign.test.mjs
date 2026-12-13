@@ -74,8 +74,9 @@ test("127: the story screen and the pad run actions, not letters; the config's p
   assert.match(main, /const act = keys\.action\(e\);/);
   assert.match(main, /if \(act && runAction\(act, e\)\) e\.preventDefault\(\);/);
   assert.doesNotMatch(main, /k === "s" \|\| k === "S"/);
-  assert.match(main, /const PAD_STORY = \{ A: "advance", Down: "advance", Y: "menu", X: "log", Up: "bar", R: "skip", L: "auto", ZL: "rewind" \};/);
-  assert.match(main, /const PAD_MENU = \{ A: "Enter", B: "Escape", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight", L: "Tab", R: "Tab" \};/);
+  const gamepad = source("js/gamepad.js");
+  assert.match(gamepad, /export const PAD_STORY_ACTIONS = \{[\s\S]*?confirm: "advance"[\s\S]*?lt: "rewind"/);
+  assert.match(gamepad, /export const PAD_MENU_KEYS = \{[\s\S]*?confirm: \{ key: "Enter" \}[\s\S]*?rb: \{ key: "Tab", shiftKey: false \}/);
   const ui = source("js/ui.js");
   assert.match(ui, /if \(k === "Tab"\) \{ if \(!e\.repeat\) changePage\(e\.shiftKey \? -1 : 1\); return true; \}/);
   assert.doesNotMatch(ui, /k === "a" \|\| k === "A" \|\| k === "f"/);
@@ -119,7 +120,8 @@ test("Firefox paints every movie on a canvas of its own (white flashes in its ow
   assert.match(main, /const paintsMovies = CSS\.supports\("-moz-appearance", "none"\) && "requestVideoFrameCallback" in HTMLVideoElement\.prototype;/);
   assert.equal(main.match(/if \(paintsMovies\) paintMovie\(v\);/g).length, 2, "the title's movie and playMovie's");
   assert.equal(main.match(/^\s+stopPaintingMovie\(v\);/gm).length, 3, "at the end of each, and before a new one");
-  assert.match(main, /\(moviePic \|\| \$\("movie"\)\)\.after\(c\)/, "a story movie's cover stays over the picture");
+  assert.match(main, /\(\$\("movie-subs"\) \|\| moviePic \|\| \$\("movie"\)\)\.after\(c\)/, "a story movie's cover stays over the picture (and its subtitles: subs.js)");
+  assert.match(main, /if \(c\) c\.before\(s\); else \(moviePic \|\| \$\("movie"\)\)\.after\(s\);/, "the subtitles go under the cover, over the picture");
   assert.doesNotMatch(main, /flashtest/, "the test page is gone");
 });
 
@@ -137,7 +139,9 @@ test("First visit: what the first page said is the opening page's ABOUT tab, ope
   assert.equal(welcomeDue(query("?welcome")), true, "unless asked for");
   assert.equal(SECTIONS.length, 7, "About, Decompile, Rebuild, Graphics, Assets, Testing (with Extras), Credits");
   assert.ok(SECTIONS.find((s) => s.tab === "TESTING").blocks.some((b) => b[0] === "h" && b[1] === "Extras"));
-  assert.deepEqual(TABS[ABOUT].sections.map((s) => s.head), SECTIONS.map((s) => s.head), "every section, in order, on the one tab");
+  const heads = SECTIONS.map((s) => s.head);
+  heads.splice(1, 0, "The source, on GitHub");   // (what was the GITHUB tab, since 2026-11-16)
+  assert.deepEqual(TABS[ABOUT].sections.map((s) => s.head), heads, "every section, in order, on the one tab");
   for (const s of SECTIONS) assert.ok(s.blocks.length > 0, s.tab);
   const text = source("js/welcome.js"), home = source("js/home.js"), main = source("js/main.js");
   assert.doesNotMatch(text, /START is that click|This page again|You will only see this page once/, "nothing left that speaks of a page of its own");
@@ -355,11 +359,14 @@ test("Chapter titles are written out, one line each, from what the two picture s
   for (let i = 0; i < 38; i++) assert.equal(system.saves.saveTitleCells[i][2] - system.saves.saveTitleCells[i][0] > 1, !!menuChapter(cells[i]), `entry ${i}`);
   const ui = source("js/ui.js");
   assert.match(ui, /chapter = menuChapter\(T\.phaseCells\[Math\.max\(0, Math\.min\(37, f23\(rec\)\)\)\]\);/);
-  assert.doesNotMatch(ui, /SAVE_TITLES|saveTitleCells/);
+  // (Japanese and Chinese keep the game's own pictures of the chapters, which need no fitting: lang.js. Those lines are the ones that name JA or ORIG.
+  // Russian's translators redrew the two sheets, so it draws their cells too: the lines that name `drawn`.)
+  const english = (text) => text.split("\n").filter((l) => !/\b(JA|ORIG|drawn)\b/.test(l)).join("\n");
+  assert.doesNotMatch(english(ui), /SAVE_TITLES|saveTitleCells/);
   assert.doesNotMatch(source("style.css"), /savetitle\.webp/);
   // drawn as text: no cell of either picture any more
-  assert.doesNotMatch(source("js/ui.js"), /"system_phasetitle_ja"/);
-  assert.doesNotMatch(source("js/flowchart.js"), /"flow_phasetitle"/);
+  assert.doesNotMatch(english(source("js/ui.js")), /"system_phasetitle_ja"/);
+  assert.doesNotMatch(english(source("js/flowchart.js")), /"flow_phasetitle"/);
   const css = source("style.css");
   assert.match(css, /\.chapter \{ position: absolute; left: 20px; top: 0; height: 84px; display: flex; align-items: center; white-space: nowrap;/);
   assert.match(css, /\.fc-chapter \{[^}]*text-align: right; white-space: nowrap;[^}]*\n\s+font: 400 25px\/32px/, "the flowchart's, larger than the picture's 17 px");
@@ -390,4 +397,12 @@ test("130: the story screen under a mouse: the wheel is one step a turn, the mid
   assert.match(main, /if \(showText\(\)\) return;\n  if \(vm\.running && !vm\.locked && !moviesDone\) systemMenu\(\);/, "a right click with the text hidden shows it first");
   assert.match(main, /stage\.classList\.add\("idle"\)/);
   assert.match(source("style.css"), /#stage\.idle, #stage\.idle \* \{ cursor: none !important; \}/);
+});
+
+test("a screen opened over a choice has the keys and the wheel: Down and Enter in the menu neither move nor take the choice", () => {
+  const ui = source("js/ui.js");
+  const choices = ui.slice(ui.indexOf("  choices(list) {"), ui.indexOf("  // ---- the quick bar"));
+  // (ui.key's stopPropagation does not reach another listener on the same window, so the choice's own must step aside)
+  assert.match(choices, /const onKey = \(e\) => \{\n\s+if \(this\.open\) return;\n/);
+  assert.match(source("js/main.js"), /if \(ui\.choiceWheel && choosing\(\) && !ui\.open\) \{/);
 });

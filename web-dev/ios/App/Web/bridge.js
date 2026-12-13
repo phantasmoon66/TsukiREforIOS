@@ -10,6 +10,15 @@
   const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tsuki;
   const post = (m) => { try { if (handler) handler.postMessage(m); } catch { /* not in the app */ } };
 
+  // ---- native app host bridge (apphost.js) -----------------------------------------------------------------------
+  // Exposes window.iosHost before page scripts run so apphost.js connects to iOS (open links in Safari, export
+  // Switch savedata000 via the Files document picker, and download optional language packs on demand).
+  if (N.mode === "game") {
+    window.iosHost = {
+      invoke(call, name, args) { post({ t: "host", call, name, args }); },
+    };
+  }
+
   // ---- the console and uncaught errors, to the debug log -------------------------------------------------------
   const show = (v) => {
     if (typeof v === "string") return v;
@@ -38,10 +47,9 @@
   addEventListener("unhandledrejection", (e) => log("error", `unhandled rejection: ${show(e.reason)}`));
 
   // ---- a game that cannot go on ----------------------------------------------------------------------------------
-  // The engine builds its WebGL state once and has nothing for a context that is lost: lost as the page starts, the
-  // renderer throws and the game never begins (seen in CI); lost later (iOS takes contexts from pages in the
-  // background and under memory pressure), the picture stops. Either way only loading the page again helps, so the
-  // app is asked to, once the page is on screen: it makes the automatic save if it can and comes back at the newest save.
+  // renderer.js recovers from transient WebGL context loss in place (webglcontextrestored). If restoration never
+  // arrives within 3 s while visible (permanent loss, or lost during startup), ask the app to autosave and reload
+  // with ?resume so the player never stays on a dead canvas.
   let broken = false;
   const pageBroken = (why) => {
     if (broken || N.mode !== "game") return;
@@ -51,8 +59,36 @@
     const shown = () => { if (!document.hidden) { document.removeEventListener("visibilitychange", shown); ask(); } };
     document.addEventListener("visibilitychange", shown);
   };
+  let lostTimer = null, lostVis = null;
+  const clearLostWatch = () => {
+    if (lostTimer !== null) { clearTimeout(lostTimer); lostTimer = null; }
+    if (lostVis) { document.removeEventListener("visibilitychange", lostVis); lostVis = null; }
+  };
+  const watchContextLoss = () => {
+    if (broken || lostTimer !== null || lostVis) return;
+    const schedule = () => {
+      if (broken || lostTimer !== null) return;
+      lostTimer = setTimeout(() => {
+        lostTimer = null;
+        const gl = window.gfx && window.gfx.gl;
+        if (!gl || gl.isContextLost()) pageBroken("its WebGL context was lost");
+      }, 3000);
+    };
+    if (!document.hidden) { schedule(); return; }
+    lostVis = () => { if (!document.hidden) { document.removeEventListener("visibilitychange", lostVis); lostVis = null; schedule(); } };
+    document.addEventListener("visibilitychange", lostVis);
+  };
   // (the event does not bubble, but the capture phase passes through the document)
-  document.addEventListener("webglcontextlost", (e) => { if (e.target && e.target.id === "gl") pageBroken("its WebGL context was lost"); }, true);
+  document.addEventListener("webglcontextlost", (e) => {
+    if (!e.target || e.target.id !== "gl") return;
+    log("warn", "WebGL context lost: waiting for in-place restore");
+    watchContextLoss();
+  }, true);
+  document.addEventListener("webglcontextrestored", (e) => {
+    if (!e.target || e.target.id !== "gl") return;
+    clearLostWatch();
+    log("info", "WebGL context restored in place");
+  }, true);
   // An error before the game is up (main.js sets window.vm once it has started): if it is still not up 5 s later, it never will be.
   addEventListener("error", (e) => {
     if (e.synthetic || window.vm || !e.filename || !/\/js\/[^/]+\.js$/.test(e.filename)) return;
@@ -109,12 +145,15 @@
   // ---- sound ---------------------------------------------------------------------------------------------------
   // Web Audio alone counts as "ambient" sound to iOS, which the ring/silent switch mutes; a game's sound is playback.
   try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* an older WebKit */ }
-  // After a call, an alarm or Siri the audio context is left "interrupted": the app asks for it back.
+  // After a call, an alarm or Siri the audio context is left "interrupted" or "closed": the app asks for it back.
   const resumeAudio = () => {
     const audio = window.vm && window.vm.audio, ctx = audio && audio.ctx;
     if (!ctx) return "no context";
     const was = ctx.state;
-    if (was !== "running" && was !== "closed" && !document.hidden && !audio.muted) ctx.resume().catch(() => {});
+    if (!document.hidden && !audio.muted) {
+      if (was === "closed" && typeof audio.renew === "function") audio.renew();
+      else if (was !== "running" && was !== "closed") ctx.resume().catch(() => {});
+    }
     return was;
   };
 
@@ -195,8 +234,7 @@
   // In the app they can reach the page a moment after it has loaded, with no change of size, and now and then WebKit
   // never passes them on at all (seen in CI: the view had 59 points at each end, the page read 0 for a whole run). So
   // the app tells the page its view's own insets (setSafeArea); where env() reads nothing and the app has some, the
-  // engine's probe (#touch-safe, touch.css) is given the app's. Whenever the insets in force change, the page is
-  // told as if the window had changed size, and the stage is fitted again.
+  // engine's probe (#touch-safe, touch.css) is given the app's, multiplied by var(--unit, 1) to match touch.js fitPage().
   const fromPage = () => {
     try {
       let el = document.getElementById("tsuki-native-safe");
@@ -213,6 +251,7 @@
   };
   let fromApp = Array.isArray(N.safeArea) ? N.safeArea : null, insetsWere = null;
   const px = (list) => list.map((v) => `${v}px`).join(" ");
+  const scaledPx = (list) => list.map((v) => `calc(${v}px * var(--unit, 1))`).join(" ");
   const fitSafeArea = () => {
     const page = fromPage();
     if (page === null) return;
@@ -221,7 +260,7 @@
     let style = document.getElementById("tsuki-native-safe-style");
     if (lacking) {
       if (!style) { style = document.createElement("style"); style.id = "tsuki-native-safe-style"; document.documentElement.append(style); }
-      const rule = `#touch-safe { padding: ${px(inForce)} !important; }`;
+      const rule = `#touch-safe { padding: ${scaledPx(inForce)} !important; }`;
       if (style.textContent !== rule) style.textContent = rule;
     } else if (style) style.remove();
     const now = `${px(inForce)} (${lacking ? "from the app: env() reads 0" : "env()"})`;
@@ -256,11 +295,20 @@
     }, N.ci ? 15000 : 60000);
   }
 
-  // ---- CI only (-TsukiAutopilot 1): Enter every so often, so a simulator run moves through the story by itself ----
+  // ---- CI only (-TsukiAutopilot 1): starts from the opening page and sends Enter so a simulator run moves on ------
   if (N.autopilot) {
     let n = 0;
     setInterval(() => {
       if (document.hidden || !document.body) return;
+      // Opening page (home.js): starts with no tab chosen so a stray tap starts nothing; click PLAY, then PRESS ANY BUTTON.
+      const home = document.querySelector(".hm-page");
+      if (home) {
+        const press = home.querySelector(".hm-press");
+        const play = home.querySelector(".modepanel .qbtn:last-of-type");
+        if (press) press.click();
+        else if (play) play.click();
+        return;
+      }
       // Never while a story's movie is up: a key passes a movie, and whether the game gets past one that cannot play
       // by itself is one of the things a CI run is there to show. (The title's own movie loops behind its menu.)
       const movie = document.getElementById("movie");

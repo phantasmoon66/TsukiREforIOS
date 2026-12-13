@@ -1,6 +1,6 @@
 // vm.js - runs the game's scripts. Each command changes layers, audio, text or variables; a few wait for something.
 import { parseOpts } from "./audio.js";
-import { AnimationClock, Motion, START_ONLY, Value, layerState } from "./animation.js";
+import { AnimationClock, Motion, START_ONLY, Value, layerState, setBlurLookup } from "./animation.js";
 import { carrySway, makeEffect, rebaseEffect, settleHaze } from "./effects.js";
 import { FlowProgress } from "./flowchart-model.js";
 import { Unlocks } from "./unlocks.js";
@@ -8,7 +8,13 @@ import { allEpisodesDone, inferEndings } from "./endings.js";
 import { blurName, pivotOf, sizeClass, wrapRotation } from "./transform.js";
 import { splitSample, startLines, startSplit, stopLines, stopSplit } from "./screenfx.js";
 import { reflow, wrapContext, choiceText } from "./reflow.js";
-import { colourMarks, plain, SOFT } from "./textbox.js";
+import { colourMarks, plain, SOFT, ROW } from "./textbox.js";
+import { ORIG, LANG, asset, fetchOwn, overlays, ownRows, langReady, scriptsOf } from "./lang.js";
+import { carryPoint, noteLine } from "./langsave.js";
+
+// A global variable is its number, however a script writes it: "G70" (13_01_02_CIEL13_7B) is G070. Kept under the three-digit name, which is also
+// the one a save file's globals come in as (gamesave.js globalName).
+const globalKey = (k) => (/^G\d+$/.test(k) ? `G${String(Number(k.slice(1))).padStart(3, "0")}` : k);
 
 function num(s) {
   if (s === undefined || s === "") return undefined;
@@ -156,6 +162,14 @@ const FRAME_MS = 1000 / 60;
 
 export class VM {
   constructor({ gfx, audio, text, onChoice, onConfirm, onChoiceCancel, onSkipEnd, onWait, playMovie, toast, onAskSave, onSceneSkip, onLock, onCountdown, popup }) {
+    // a motion's blur takes hold only where the game has the picture it names (animation.js, Motion.sample); the table
+    // is read when asked, so it may arrive after this
+    setBlurLookup((image, bx, by) => {
+      const images = this.gfx?.images, name = blurName(image, bx, by);
+      return !images || !name || name === image || !!images[String(name).toUpperCase()];
+    });
+    if (gfx) gfx.inUse = () => [...this.layers.values(), ...this.pending.values(), ...this.ghosts.values()];   // the pictures its textures must keep (renderer.js evict)
+    if (gfx) gfx.soon = () => this.picturesAhead();   // and those it lets go last (renderer.js evict)
     this.gfx = gfx; this.audio = audio; this.text = text; this.onChoice = onChoice; this.onConfirm = onConfirm; this.onWait = onWait; this.playMovie = playMovie; this.toast = toast;
     this.onChoiceCancel = onChoiceCancel; this.onSkipEnd = onSkipEnd;
     this.onAskSave = onAskSave; this.onSceneSkip = onSceneSkip; this.onLock = onLock; this.onCountdown = onCountdown; this.popup = popup;
@@ -208,6 +222,11 @@ export class VM {
     this.frameHooks = new Set(); // what moves a step each game frame on the story's screen (everyFrame)
     this.opCount = 0;            // commands run (settleScript)
     this.loadHold = 0;        // pictures loading: the game's time stands still (waitImages)
+    this.deferredPictures = false;   // a run passing the script at once left pictures on layers not loaded (setImage, loadDeferred)
+    this.picturesComing = 0;  // ... which are being loaded now that it has stopped: main.js holds the last frame (holdingFrame)
+    this.comingIn = null;     // ... and the promise of their being in, which the script waits on where it stops (loadDeferred, stopWaits)
+    this.sceneOf = null;      // the script whose pictures have all been read, from command sceneFrom on (sceneReady)
+    this.sceneFrom = 0;
     // The delay slots' clock (0x65e50, run by the mixer 0x9b7f0 from the app's loop every frame in any state): it goes on while a menu or
     // another page is open, where the story's clock stands still; only the port's own holds stop it (pictures loading, a hidden tab).
     this.soundClock = new AnimationClock();
@@ -252,20 +271,30 @@ export class VM {
 
   async init() {
     // The tables are asked for together, and read below in their old order: nothing can start before the last of them is in.
+    // In Japanese the lines, the gallery's and the flowchart's words are the original game's own files (lang.js asset); the system tables and the pictures'
+    // table are the shared ones with what differs laid over them (ja/system.json, ja/images.json: never in their place, or every picture but those few
+    // loses its size, pivot and blurred copies, and a blurred background is not drawn at all). In Chinese the same, with Chinese's over Japanese's
+    // (zh/system.json over ja/system.json: lang.js overlays, lowest first).
+    await langReady;
+    const shared = new Set(["system", "images"]);
     const asked = Object.fromEntries(["scripts/index", "text", "audio_tables", "images", "effects", "system", "animations", "gallery", "flowchart"]
-      .map((n) => [n, fetch(`/assets/${n}.json`)]));
+      .map((n) => [n, fetch(shared.has(n) ? `/assets/${n}.json` : asset(`/assets/${n}.json`))]));
+    const systemOver = Promise.all(overlays("system.json").map((u) => fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null)));
     for (const p of Object.values(asked)) p.catch(() => {});   // each is awaited where it is read
     this.index = await (await asked["scripts/index"]).json();
     this.lines = await (await asked.text).json();
     this.audio.table = await (await asked.audio_tables).json();
     this.movies = this.audio.table.movies || {};
     this.gfx.images = await (await asked.images).json();
+    // (pictures the translation made on another canvas have the original's own sizes: ja/images.json)
+    for (const u of overlays("images.json")) Object.assign(this.gfx.images, await fetch(u).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
     const effects = await asked.effects;
     if (effects.ok) { const e = await effects.json(); this.gfx.effects = e.presets; this.gfx.focusLines = e.focusLines; this.gfx.hazeTable = e.haze || null; }
     else console.warn("Colour effects missing: run web/tools/build_effects.py from the port root");
     const system = await asked.system.catch(() => null);
     if (system?.ok) {
       this.system = await system.json();
+      for (const over of await systemOver) Object.assign(this.system, over || {});
       this.audio.seLoops = this.system.seLoops || {};
       this.audio.musicLoops = this.system.musicLoops || {};
       this.text.windows = this.system.windows || null;
@@ -299,6 +328,8 @@ export class VM {
     if (animations.ok) this.motions = (await animations.json()).tracks;
     else console.warn("Motion tracks missing: run web/tools/build_animations.py from the port root");
     try { this.globals = JSON.parse(localStorage.getItem("tsuki.globals") || "{}"); } catch { this.globals = {}; }
+    // (a global kept under a script's shorter spelling goes to its one name)
+    for (const k of Object.keys(this.globals)) { const to = globalKey(k); if (to !== k) { this.globals[to] ||= this.globals[k]; delete this.globals[k]; } }
     this.loadRead();
     await this.loadReadBlocks();
     const gallery = await asked.gallery;
@@ -390,10 +421,43 @@ export class VM {
     try { localStorage.setItem("tsuki.globals", JSON.stringify(this.globals)); } catch { /* not saved */ }
   }
 
+  // A record's note in the language now in use: its own text when it was made in this one, else what this language's script shows at that line
+  // (langsave.js noteLine): the message here that names it, as a note keeps a message (the original's glued "$a^$b" whole, the translation's MSAD
+  // piece by itself).
+  async noteIn(s) {
+    if (!s || (s.lang || "en") === LANG) return s?.note || "";
+    try {
+      const id = noteLine(s, (await this.scriptIn(s.lang || "en", s.script))?.ops);
+      if (id === null || this.lines?.[id] === undefined) return s.note || "";
+      const named = new RegExp(`\\$0*${id}(?!\\d)`);
+      const op = (await this.getScript(s.script))?.ops.find((o) => (o[0] === "MSG" || o[0] === "MSAD") && named.test(o[1] || ""));
+      const marks = (piece) => piece.replace(/@(?![cr])[a-z]\d?/g, "");
+      const raw = op ? String(op[1]).split(/(\$\d+)/).map((p) => (/^\$\d+$/.test(p) ? this.lines[Number(p.slice(1))] ?? "" : marks(p))).join("") : this.lines[id];
+      return plain(colourMarks(raw).text);
+    } catch { return s.note || ""; }
+  }
+
+  // The script as the language `lang` has it (another language's, for a record made in it). Chinese's commands are Japanese's (its own rows only show the
+  // text), so a record made in Chinese is carried from Japanese's script.
+  async scriptIn(lang, i) {
+    if (lang === LANG) return this.getScript(i);
+    const get = (url) => fetchOwn(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);   // (Japanese's, from its pack in the apps)
+    // (a language with scripts of its own has them in its folder, where they are not the shared ones: Japanese's, Russian's)
+    const folder = lang === "zh" ? "ja" : scriptsOf(lang) === lang && lang !== "en" ? lang : null;
+    return (folder ? await get(`/assets/${folder}/scripts/${i}.json`) : null) || get(`/assets/scripts/${i}.json`);
+  }
+  async carry(s) {
+    try {
+      const [from, to] = await Promise.all([this.scriptIn(s.lang || "en", s.script), this.getScript(s.script)]);
+      if (!from || !to) return { ...s, lang: LANG };
+      return carryPoint(s, from, to, (arg) => this.textOf(arg), LANG);
+    } catch (e) { console.warn("save from the other language:", e.message); return { ...s, lang: LANG }; }
+  }
+
   async getScript(i) {
     let p = this.scripts.get(i);
     if (!p) {
-      p = fetch(`/assets/scripts/${i}.json`).then((r) => r.json());
+      p = fetch(asset(`/assets/scripts/${i}.json`)).then((r) => r.json()).then((s) => ownRows(s, i));   // (Chinese: Japanese's script with its own rows)
       this.scripts.set(i, p);
       p.catch(() => { if (this.scripts.get(i) === p) this.scripts.delete(i); });   // one that failed (read ahead, say) is asked for again when it is wanted
     }
@@ -409,14 +473,14 @@ export class VM {
   getVar(k) {
     const n = Number(k);
     if (!Number.isNaN(n) && k !== "") return n;
-    if (k[0] === "G") return this.globals[k] || 0;
+    if (k[0] === "G") return this.globals[globalKey(k)] || 0;
     if (k[0] === "C") k = this.lineVar(k);
     return this.vars[k] || 0;
   }
 
   setVar(k, v) {
     if (k[0] === "C") k = this.lineVar(k);
-    if (k[0] === "G") { this.globals[k] = v; this.saveGlobals(); } else this.vars[k] = v;
+    if (k[0] === "G") { this.globals[globalKey(k)] = v; this.saveGlobals(); } else this.vars[k] = v;
     if (WINDOW_VARS.has(k)) this.applyWindow();
   }
 
@@ -647,12 +711,58 @@ export class VM {
     this.setImage(l, name);
   }
 
-  // A layer's picture starts loading at once; it is on screen only after the next commit.
+  // A layer's picture starts loading at once; it is on screen only after the next commit. Not in a run that passes the script at once
+  // (picturesSkipped): there it is named on the layer and loaded only if it is still on one where the run stops (loadDeferred).
   setImage(l, name) {
     l.image = name;
     l.ready = null;
+    if (this.picturesSkipped) { l.promise = null; l.deferred = true; this.deferredPictures = true; return; }
+    this.loadImage(l);
+  }
+  // The picture named on the layer, asked of the renderer now.
+  loadImage(l) {
+    const name = l.image;
+    l.deferred = false;
     l.promise = this.gfx.load(name).then((e) => { if (l.image === name) l.ready = e; return e; }).catch((e) => { console.warn(e.message); return null; });
   }
+
+  // A run that passes the script at once (a read scene's instant run, a jump to a point, the smoke test's full speed) shows nothing on its way,
+  // so the pictures it puts on layers are not decoded or uploaded as it goes. Each commit waited for its pictures, so a read scene's run through
+  // 05_01_CIEL05_3E (day 5, Vlov) asked for 102 pictures, about 1 GB of textures, in two seconds on a Mac, none of them shown; an OPPO Find X8
+  // ended the app at once on skipping read text (2026-11-21). A restore is not such a run: it makes only the layers of the point it goes to.
+  get picturesSkipped() { return this.skip && (this.instant || !!this.skipUntil || !this.skipPaced) && !this.restoring; }
+
+  // Where such a run stops: the pictures still on a layer (on screen, staged, or left behind by a commit) are loaded now, the game's time standing
+  // still (waitImages) and main.js holding the last frame drawn (holdingFrame) until they are in, as a commit waits for its pictures.
+  // Returns the promise of everything so asked for being in (comingIn; null when nothing is on its way), which the script waits on before it
+  // shows anything at the stop (stopWaits, askPictures): the run's end starts the loading from inside a command and cannot wait itself, and
+  // with nothing waiting the stop's line typed and spoke, and its choice came up, over the frame from before the run (2026-11-21).
+  // force: inside a run that still passes the script (askPictures).
+  loadDeferred(force = false) {
+    if (this.deferredPictures && (force || !this.picturesSkipped)) {
+      this.deferredPictures = false;
+      const waits = [];
+      for (const l of [...this.layers.values(), ...this.pending.values(), ...this.ghosts.values()]) {
+        if (!l.deferred) continue;
+        if (l.image) { this.loadImage(l); waits.push(l.promise); } else l.deferred = false;
+      }
+      if (waits.length) {
+        this.picturesComing++;
+        const loaded = this.waitImages(waits).finally(() => { this.picturesComing--; });
+        const all = this.comingIn = Promise.all([this.comingIn, loaded]).then(() => { if (this.comingIn === all) this.comingIn = null; });
+      }
+    }
+    return this.comingIn;
+  }
+  get holdingFrame() { return this.picturesComing > 0; }
+  // Whether the script waits here for a stop's pictures: not while a run that shows nothing goes on, nor while a read scene's skip counts down
+  // to the next such run (RDAS: nothing of this stop will be seen, and a chain of read scenes would wait at every one of them).
+  get stopWaits() { return !this.picturesSkipped && !this.sceneSkip && (this.deferredPictures || !!this.comingIn); }
+  // A choice or a question waits for the player wherever the script comes to it, so the pictures under it come first: also inside a jump to a
+  // point (?pc=), which still passes the script there and had shown its choice over layers with no pictures at all. Not in the tools' runs at
+  // full speed (skipPaced false), which answer by themselves and show nothing.
+  // Returns what to wait on, or null with nothing on its way: in ordinary play nothing is waited for, not even a turn of the queue.
+  askPictures() { return this.loadDeferred(this.skipPaced); }
 
   async commit() {
     const waits = [];
@@ -762,10 +872,22 @@ export class VM {
     if (!waits.length) return;
     // First-use conversion can take longer than a short motion. Hold game time
     // until the pictures are ready, so its animation is visible from the start.
+    // onHold: main.js says "Loading" over a hold that lasts.
     const reason = {};
     this.holdClocks(reason, true);
-    this.loadHold++;
-    try { await Promise.all(waits); } finally { this.loadHold--; this.holdClocks(reason, false); }
+    if (!this.loadHold++) this.onHold?.(true);
+    try { await Promise.all(waits); } finally { if (!--this.loadHold) this.onHold?.(false); this.holdClocks(reason, false); }
+  }
+
+  // A scene does not start until all its pictures are in. Before the first command of a script (and the next one where the story comes
+  // into a script some other way: a save, a jump back, the end of a run that draws nothing), every picture the script names from there on is
+  // read (main.js `scene`: preload.js), the story's time standing still as for any picture. sceneOf, sceneFrom: what has been read for.
+  sceneDue() { return !!this.scene && !this.fast && (this.sceneOf !== this.script || this.pc < this.sceneFrom); }
+  async sceneReady() {
+    this.sceneOf = this.script;
+    this.sceneFrom = this.pc;
+    const read = this.scene(this.script, this.pc);
+    if (read) await this.waitImages([read]);
   }
 
   // ---- running --------------------------------------------------------------------------------------------
@@ -810,6 +932,7 @@ export class VM {
     this.passedHere = false;
     this.skipPaused = null;
     this.sceneSkip = null;
+    this.deferredPictures = false;   // what a run left unloaded belonged to the story that stops here (loadDeferred)
     this.cancelDelayed();
     this.running = false;
     this.restoring = false;
@@ -826,6 +949,18 @@ export class VM {
     for (const f of waiting) f();
     this.syncSpeed();
     if (this.waitResolve) { const r = this.waitResolve; this.waitResolve = null; r(); }
+  }
+
+  // The pictures the script names within the next `n` commands (the look-ahead's NEAR, preload.js), branches and all, as the renderer keys them:
+  // when it has to let textures go (renderer.js evict) these go last, the story being about to show them again.
+  picturesAhead(n = 300) {
+    const out = new Set(), ops = this.script?.ops;
+    if (!ops) return out;
+    for (let i = this.pc; i < ops.length && i < this.pc + n; i++) {
+      const o = ops[i];
+      if ((o[0] === "STCH" || o[0] === "SCH2") && o[2]) out.add(String(o[2]).toUpperCase());
+    }
+    return out;
   }
 
   // Fetch what comes next, so that first use does not wait on the conversion. With main.js's look-ahead (preload.js ahead) that is the pictures, the
@@ -852,6 +987,10 @@ export class VM {
       if (this.paused) await new Promise((r) => { this.resumeFn = r; });
       if (gen !== this.generation) return;
       if (this.skipUntil && this.pc >= this.skipUntil) { this.skip = false; this.skipUntil = 0; }
+      // Where a run that passed the script at once has stopped, its pictures come before the next command, as a commit's do (loadDeferred).
+      // An RDAS goes first: it may be about to pass this scene too, and then nothing of this stop is seen (stopWaits).
+      if (this.stopWaits && ops[this.pc][0] !== "RDAS") { await this.loadDeferred(); if (gen !== this.generation) return; }
+      if (this.sceneDue()) { await this.sceneReady(); if (gen !== this.generation) return; }
       // The label Z commands just before this op run first: all of them when the script comes to them, from the
       // label a jump named when it jumps there (the interpreter starts at that label's command).
       const zl = this.script.zl?.[this.pc];
@@ -859,6 +998,8 @@ export class VM {
         const from = this.zFrom ? zl.findIndex((e) => e[1] === this.zFrom) : 0;
         if (zl.length > Math.max(0, from)) this.ringClose();   // a label's Z command closes the layer changes too (0x78f0c)
         for (let k = Math.max(0, from); k < zl.length; k++) this.zStep(zl[k][0]);
+        // (a label not read yet ends an instant run there, zStep: the stop's pictures first, as above)
+        if (this.stopWaits && ops[this.pc][0] !== "RDAS") { await this.loadDeferred(); if (gen !== this.generation) return; }
       }
       this.zFrom = null;
       this.zSkip = -1;
@@ -971,6 +1112,8 @@ export class VM {
     await this.nextFrame();
     if (gen !== this.generation) return;
     if (this.skipConfirm) {
+      // asked over the picture the last run stopped on, where one did (loadDeferred; the script itself does not wait while this is pending)
+      if (this.comingIn) { await this.comingIn; if (gen !== this.generation) return; }
       const go = this.onSceneSkip ? await this.onSceneSkip(true) : true;
       if (!go || gen !== this.generation) return;
     }
@@ -1036,6 +1179,7 @@ export class VM {
     // the run's end takes the page's earlier lines to their dim level at once (0x802c0: F859 + k = -1, N2-83)
     this.text.settleEarlier?.((this.getVar("F823") || 0) - 1);
     this.onInstant?.(false);
+    this.loadDeferred();   // the pictures the run left on layers (setImage)
   }
   // 0x328f0: every layer at its tweens' targets (motion tracks go on).
   finishTweens() {
@@ -1207,6 +1351,8 @@ export class VM {
     // 0x7f6bc asks when F1118 is 0 (0x85bf0); 0x92930 then passes only during a load's silent run (0x5afb0 reads
     // 0x146e638, not the skip toggle), so skipping does not pass it. Test jumps (?pc=) still do.
     if (this.skipUntil || this.getVar("F1118") !== 0 || !this.onAskSave) return;
+    const gen = this.generation, coming = this.askPictures();   // the question is asked over the stop's pictures
+    if (coming) { await coming; if (gen !== this.generation) return; }
     const question = this.system?.messages?.["216"] || "Save Progress?";
     this.choosing = { pc: this.pc - 1, list: [question], confirm: true, save: true };
     const yes = await this.onAskSave(question);
@@ -1219,6 +1365,8 @@ export class VM {
   // 1445 + F027. Yes is 1. QACALL asks it before each Ciel-sensei episode. Saved and rewound like a choice.
   async op_SELS(v) {
     this.endInstant();   // 0x92800 clears the instant run
+    const gen = this.generation, coming = this.askPictures();   // the question is asked over the stop's pictures
+    if (coming) { await coming; if (gen !== this.generation) return; }
     const question = this.gallery?.endings?.hint?.[this.getVar("F027")] || "Enter hint corner?";
     this.choices = [];   // a restored question leaves its text here; it is not one of the next choice's options
     this.choosing = { pc: this.pc - 1, list: [question], confirm: true };
@@ -1232,6 +1380,8 @@ export class VM {
   // soon as the choice is shown, so the branches not taken appear in the flowchart too.
   async op_SELD(v, id) {
     this.endInstant();
+    const gen = this.generation, coming = this.askPictures();   // the choice comes up over the stop's pictures, in a jump to a point too
+    if (coming) { await coming; if (gen !== this.generation) return; }
     if (this.flowChart) this.flow.choice(num(id), this.flowChart.choiceFlags?.[num(id)], this.replay);
     const rows = this.choiceRows();
     this.choices = [];
@@ -1251,12 +1401,16 @@ export class VM {
   // A line as the patch has it (a choice's row takes its breaks out when it is shown: choiceRows).
   textOf(s) {
     const m = /\$(\d+)/.exec(s || "");
-    return m ? (this.lines[Number(m[1])] ?? "") : (s || "");
+    return m ? (this.lines[Number(m[1])] ?? "").replaceAll(ROW, "") : (s || "");   // (a choice is one row: the story box's row breaks go)
   }
   // A story line as the port shows it: without the breaks the English patch's injector put in to wrap its 55-cell
   // rows (reflow.js), which needs where the line started on its row, worked out once per script.
-  lineText(id) {
+  // Japanese and Chinese: the original's lines have the engine's own row breaks written in (ROW, build_ja.py, build_zh.py), for a line set by itself; a
+  // message laid out together with others (a glued line, text an MSAD adds) has its rows with its script (`rows`: op -> the text of each line it names,
+  // in order: `nth`).
+  lineText(id, nth = 0) {
     const t = this.lines?.[id] ?? "";
+    if (ORIG) return this.script?.rows?.[this.pc - 1]?.[nth] ?? t;
     if (!t.includes("\n")) return t;
     const s = this.script;
     // The Q&A corners were broken by hand for their balloons, and the game shows those rows as they are: their breaks stay.
@@ -1284,7 +1438,8 @@ export class VM {
     const marks = (piece) => piece.replace(/@(?![cr])[a-z]\d?/g, "");
     let raw = "";
     if (ids.length) {
-      for (const piece of s.split(/(\$\d+)/)) raw += /^\$\d+$/.test(piece) ? this.lineText(Number(piece.slice(1))) : marks(piece);
+      let nth = 0;
+      for (const piece of s.split(/(\$\d+)/)) raw += /^\$\d+$/.test(piece) ? this.lineText(Number(piece.slice(1)), nth++) : marks(piece);
     } else raw = marks(s);
     const { text, color, edge } = colourMarks(raw);
     // the copy stops at the first @e or @n (0x6e1dc-0x6e294), so "$id@k@e@n" is an @e and waits for its voice (N2-19)
@@ -1333,6 +1488,8 @@ export class VM {
       // the instant run stops at a line not read yet when fast forward is on "Read", or while F998 is set (case Z)
       if (this.instant && ((this.fastForwardRead && unread) || this.getVar("F998"))) this.endInstant();
     }
+    // The line an instant run stopped at waits for the stop's pictures before it types or speaks, as it would have for a commit's (loadDeferred).
+    if (this.stopWaits) { await this.loadDeferred(); if (gen !== this.generation) return; }
     // MSG / MSAD record the checkpoint only on a page's first line (0x6e0d0 with F823 < 2, and no task holding records back): here, at
     // that page's first wait for the player, so a load shows the page from its first line. An MSAD copies the newest record again
     // (0x6e950 makes none of its own), and after an @n MSG that is still the MSG's: nothing makes a record until the next MSG (0x146e644).
@@ -1456,7 +1613,8 @@ export class VM {
     this.cancelAuto();
     const res = this.waitResolve;
     if (!this.auto || !res || this.paused) return;
-    const whole = this.pageEnd ? this.autoPage || 3000 : this.autoClick || 2200;
+    // (0 is the sliders' fastest end, the game going on at once: only a wait never set takes the game's own)
+    const whole = this.pageEnd ? this.autoPage ?? 3000 : this.autoClick ?? 2200;
     const now = this.autoNow();
     const ms = left ?? Math.max(0, whole - Math.max(0, now - (this.autoSince ?? now)));
     this.autoUntil = now + ms;
@@ -1986,6 +2144,9 @@ export class VM {
   op_STQK() { }
   op_MSQK(...args) { if (!this.fast) this.gfx.textShake = makeEffect("text", args.map(num), this.now()); }
   op_NOP_() { }
+  // DMMY: no command of the game's. The Russian translation's scripts (ru/scripts, web-dev/tools/build_ru.py) have it where the English ones pause
+  // between two glued lines (WNTY, WKAD F823) and the Russian sentence reads on: the command is passed over with its arguments.
+  op_DMMY() { }
   // FADE(kind, ms, ...): screen colour modes (0x5f420). The scripts use 40 (an RGB split: level, preset) and 41 (off).
   op_FADE(kind, a, b) {
     // the split counts the display's frames, fast forward or not (0x2f910 has no step): frameNow
@@ -2003,9 +2164,11 @@ export class VM {
   }
   op_FCSP(ms) { this.ringLayer(); this.gfx.lines = this.fast ? null : stopLines(this.gfx.lines, num(ms) || 0, this.now()); }
   // SPFC(slot, picture, ...) and SPRD(slot, picture, ...) have the engine prepare a processed copy of a picture in one
-  // of 30 cache slots, so a later STCH shows it at once; SPRC empties them. Here they load the picture early.
-  op_SPFC(_slot, image) { if (image) this.gfx.load(image).catch(() => {}); }
-  op_SPRD(_slot, image) { if (image) this.gfx.load(image).catch(() => {}); }
+  // of 30 cache slots, so a later STCH shows it at once; SPRC empties them. Here they load the picture early. Not in a run that passes the
+  // script at once (picturesSkipped): the STCH they warm is itself not loaded there, and a read scene's run through 14_01B_01_CIEL14B_1D
+  // still asked for 31 pictures this way and took the textures from 366 to 843 MB (2026-11-21).
+  op_SPFC(_slot, image) { if (image && !this.picturesSkipped) this.gfx.load(image).catch(() => {}); }
+  op_SPRD(_slot, image) { if (image && !this.picturesSkipped) this.gfx.load(image).catch(() => {}); }
   op_SPRC() { }
   // XSTP .. XRSM: the player's controls are off in between (native task type 1 at slot 1: 0x40b70 turns skip and auto
   // off, masks the input flags 0x71c0, blocks the mode panel and menus and keeps the screen from dimming; XRSM's
@@ -2228,7 +2391,7 @@ export class VM {
       effects: Object.fromEntries(Object.entries(l.effects).map(([k, e]) => [k, rebaseEffect(e, now, 0)])) });
     const el = document.getElementById("text");
     return {
-      script: this.scriptIndex, pc: this.choosing ? this.choosing.pc : this.pc, vars: { ...this.vars },
+      script: this.scriptIndex, pc: this.choosing ? this.choosing.pc : this.pc, vars: { ...this.vars }, lang: LANG,
       layers: [...this.layers.values()].map(state), pending: [...this.pending.values()].map(state), removed: [...this.removed],
       ghosts: [...this.ghosts.values()].map(state),
       page: this.text.pageParts.slice(), html: el.innerHTML,
@@ -2337,6 +2500,9 @@ export class VM {
   // restartMusic: the load, the backlog's Quick Jump and Return to Previous Scene stop all sound before the restore
   // (0x82330 / 0x81a50 -> 0x5ef10, 0x28d50 -> 0x9c610), so the music starts again from its top; a rewind keeps it.
   async restore(s, { rewind = false, restartMusic = !rewind, retype = !rewind, readSpeed = false, voice = !rewind } = {}) {
+    // A record made in the other language (a save from before the switch, or from before there was one: English) stands at another command of
+    // the scripts the two do not share: carried across by its line (langsave.js). English and Portuguese play the same scripts: it stands as it is.
+    if (scriptsOf(s.lang) !== scriptsOf(LANG)) s = await this.carry(s);
     this.stop();
     this.endInstant(false);   // the restore puts the sound back itself
     const gen = this.generation;   // a later restore or stop ends this one
@@ -2422,15 +2588,23 @@ export class VM {
     // Saves from before the haze was drawn kept STRA's number on the layer (`spin`).
     this.hazes.forEach((h, i) => Object.assign(h, newHaze(), s.hazes?.[i] ? rebaseHaze(s.hazes[i], 0, now) : {}));
     if (!s.hazes) for (const d of s.layers) if (d.spin?.n >= 1 && this.hazes[d.id]) Object.assign(this.hazes[d.id], { n: d.spin.n, next: d.spin.n, start: now });
-    await this.waitImages([...this.layers.values(), ...this.pending.values()].map((l) => l.promise));
+    // With the pictures on screen, the rest of the scene's from this point on (sceneReady), so that it does not wait at the player's first press.
+    const script = await this.getScript(s.script);
+    if (gen !== this.generation) return;
+    const waits = [...this.layers.values(), ...this.pending.values()].map((l) => l.promise).filter(Boolean);
+    if (this.scene && (this.sceneOf !== script || s.pc < this.sceneFrom)) {
+      this.sceneOf = script;
+      this.sceneFrom = s.pc;
+      const read = this.scene(script, s.pc);
+      if (read) waits.push(read);
+    }
+    await this.waitImages(waits);
     if (gen !== this.generation) return;
     this.audio.restore(s.audio, { restartMusic });
     this.restoreDelayed(s.delayed);
     // A rewind starts no voice (0x5baf0 with param 2 = 1 clears the pending one, S38); a Quick Jump and a load run the message again, which plays it.
     this.ownVoice = !!(voice && s.voice && this.voiceOn !== false && !s.msgStart);
     if (this.ownVoice) this.audio.playVoice(s.voice);
-    const script = await this.getScript(s.script);
-    if (gen !== this.generation) return;
     this.script = script;
     this.scriptIndex = s.script;
     this.pc = s.pc;

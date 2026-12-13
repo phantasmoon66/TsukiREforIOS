@@ -1,4 +1,5 @@
 // textbox.js - dialogue shown a line at a time over the picture, on a full page that clears when the page ends.
+import { LAYERS, ORIG, ZH, asset } from "./lang.js";
 const el = () => document.getElementById("text");
 const panel = () => document.getElementById("panel");
 // Italics: U+E000 plus the ASCII code (the game font's slanted letters at U+E021-E07E). Written as escapes: the raw
@@ -32,6 +33,10 @@ export const GLYPH_ROWS = { ber: [0, 21], zap: [21, 8] };
 // A line break of the patch's that reflow.js took out (a space on screen). The game's text keeps the raw line feed there, a code
 // point below 0x20 that the typing does not count (0xbd990-0xbd9a0), so the port's space is no letter either (N2-122).
 export const SOFT = "\uE3FF";
+// Japanese: a row break the original engine made itself. It wraps a line at 28 cells with its own rules for what may start or end a row (0xbf0f8: Unicode line
+// breaking, then 0xc471c), and where it breaks each line is written into the Japanese text (web-dev/tools/build_ja.py). A break on screen, no letter of
+// the typing (code 10, as ^ is), and nothing at all where the line is read as plain text (the save note).
+export const ROW = "\uE3FE";
 const GLYPH_TAG = /^\[(ber|zap)\d\d\]/;
 
 // The translation spaces its ruby out for the engine's monospaced ruby, which set the letters too close together and
@@ -92,8 +97,10 @@ export function setDashJoin(node) {
   node.style.setProperty("--dash-join", `-${v}px`);
   node.style.setProperty("--dash-end", `${v}px`);
 }
-const RUN = /([―—─]{2,}|■{2,})/;
-// The text split into plain pieces and runs of two or more dashes or blocks.
+// Chinese: a dash by itself is the same line one cell long (the engine writes the face's dash letter for it, and draws that as it draws a run: a native
+// frame of the patch's lines, 2026-11-14), where the patch's own face has no U+2015 at all.
+const RUN = ZH ? /([―—─]+|■{2,})/ : /([―—─]{2,}|■{2,})/;
+// The text split into plain pieces and runs of two or more dashes or blocks (Chinese: one or more dashes).
 export function dashRuns(text) {
   return text.split(RUN).filter((s) => s);
 }
@@ -108,6 +115,7 @@ export function runElement(piece, cls = "") {
     s.className = `${cls}dashrun`;
     s.textContent = "―".repeat(piece.length);
   }
+  s.style.setProperty?.("--n", String(piece.length));   // the run's cells (Japanese: one solid line or bar across them, style.css html.ja)
   return s;
 }
 // Plain text with its dash and block runs joined (the backlog).
@@ -209,7 +217,10 @@ export function parseMarkup(s) {
     // @t: the two parts of the line type side by side (native 0xbdc2c keeps its letter index, 0xc0684 types from it).
     // That index counts the patch's raw line breaks before the mark, which are no letters on screen: `lf`.
     if (c === "@" && s[i + 1] === "t") { flush(); out.push({ split: true, lf }); i += 2; continue; }
-    if (c === "@" && s[i + 1] === "g") { flush(); gface = true; i += 2; continue; }
+    // (the slant is the translation's: in the original the mark shows no change of face on a native frame, so Japanese sets none)
+    if (c === "@" && s[i + 1] === "g") { flush(); gface = !ORIG; i += 2; continue; }
+    // @b (four lines of the original, each with @g): the line is set from the row's right end, its letters in order leftwards (native frames)
+    if (c === "@" && s[i + 1] === "b") { flush(); out.push({ back: true }); i += 2; continue; }
     if (c === "@" && s[i + 1] === "k") { i += 2; continue; }
     // ^ is the game's own line break (0xbdc2c emits code 10 for it, counting no letter); a raw line break, the patch's
     // %{n} and its injector's wraps, goes through as a character (counted, laid out as code 10, typed as nothing)
@@ -220,7 +231,7 @@ export function parseMarkup(s) {
   flush();
   const res = [];
   for (const p of out) {
-    if (p.glyph || p.split) { res.push(p); continue; }
+    if (p.glyph || p.split || p.back) { res.push(p); continue; }
     if (p.t === undefined) {
       if (gface) p.g = true;
       // ruby written in italic letters (the cicada's "chiiiirp") stays italic
@@ -252,11 +263,33 @@ export function parseMarkup(s) {
   return res;
 }
 
+// A reading and its base on the page: <ruby> / <rt> in English, span.ruby / span.rt in Japanese and Chinese (fillSegment); a page saved before
+// 2026-11-23 has the tags in those too until adoptPage changes them.
+const RUBY = "ruby, .ruby", READING = "rt, .rt";
+const isReading = (n) => n.nodeName === "RT" || (typeof n.className === "string" && /(^| )rt( |$)/.test(n.className));
+
+// A Japanese or Chinese page saved with <ruby> / <rt> (before 2026-11-23): the spans fillSegment makes now, their classes and data kept.
+export function spanReadings(root) {
+  for (const old of [...(root?.querySelectorAll?.("ruby, rt") || [])]) {
+    const s = document.createElement("span");
+    s.className = [old.nodeName === "RT" ? "rt" : "ruby", old.className].filter(Boolean).join(" ");
+    for (const [k, v] of Object.entries(old.dataset || {})) s.dataset[k] = v;
+    while (old.firstChild) s.appendChild(old.firstChild);
+    old.replaceWith(s);
+  }
+}
+
+// A line's text read back from the page (a restored page has only its HTML): the letters without the ruby's readings.
+export function lineText(ln) {
+  const text = (n) => (n.nodeType === 3 ? n.data : isReading(n) ? "" : [...(n.childNodes || [])].map(text).join(""));
+  return (ln?.segs || []).map(text).join("");
+}
+
 // Plain text (the backlog, measuring): a mirrored run reads the right way round there.
 export function plain(s) {
   const sup = { "\u2212": "\u207B", 3: "\u00B3", 5: "\u2075" };
-  return parseMarkup(s).map((p) => p.split ? "" : p.glyph ? "―".repeat(p.n) : p.m ? [...p.t].reverse().join("")
-    : p.s ? [...p.t].map((c) => sup[c] ?? c).join("") : p.t ?? p.base).join("").replaceAll(SOFT, " ");
+  return parseMarkup(s).map((p) => p.split || p.back ? "" : p.glyph ? "―".repeat(p.n) : p.m ? [...p.t].reverse().join("")
+    : p.s ? [...p.t].map((c) => sup[c] ?? c).join("") : p.t ?? p.base).join("").replaceAll(SOFT, " ").replaceAll(ROW, "");
 }
 
 // ---- the window's rates (native 0x38d40 each frame) -------------------------------------------------------------
@@ -381,8 +414,8 @@ export function fillSegment(seg, markup) {
     const letters = [...text];
     for (let n = 0; n < letters.length; n++) {
       const ch = letters[n];
-      if (ch === "\n") {
-        parent.appendChild(document.createTextNode(ch));
+      if (ch === "\n" || ch === ROW) {
+        parent.appendChild(document.createTextNode("\n"));
         word = null;
         continue;
       }
@@ -394,17 +427,20 @@ export function fillSegment(seg, markup) {
       }
       // a space is a letter the front passes like any other (it takes its interval), outside a flipped word; a pair of spaces is
       // one U+3000 in the game's text (0xab59c-0xab5ec) and so one letter (N2-117)
+      // (the original engine, Japanese and Chinese, has no such pairs: each space is a narrow letter, half a cell, as the Chinese patch's lines show on
+      // native frames)
       if (ch === " ") {
         const sp = document.createElement("span");
-        sp.className = "ch";
-        if (letters[n + 1] === " ") { sp.textContent = "  "; n++; } else sp.textContent = ch;
+        sp.className = ORIG ? "ch hw" : "ch";
+        if (letters[n + 1] === " " && !ORIG) { sp.textContent = "  "; n++; } else sp.textContent = ch;
         parent.appendChild(sp);
         chars.push(sp);
         word = null;
         continue;
       }
       const s = document.createElement("span");
-      s.className = flip ? `ch ${flip}` : "ch";
+      // Japanese: a letter below U+0100 is half a cell (0xbf0f8 counts two of them a cell; "10" and "!?" share one: native frames)
+      s.className = flip ? `ch ${flip}` : ORIG && ch.charCodeAt(0) < 0x100 ? "ch hw" : "ch";
       s.textContent = ch;
       if (flip) {
         if (!word) { word = document.createElement("span"); word.className = "mirror-word"; parent.appendChild(word); }
@@ -416,6 +452,7 @@ export function fillSegment(seg, markup) {
   let box = seg, boxCol = 0;
   for (const p of parts) {
     if (p.split) { t = chars.length + p.lf; continue; }
+    if (p.back) { seg.classList?.add("back"); continue; }
     const col = p.col || 0;
     if (col !== boxCol) {
       boxCol = col;
@@ -440,12 +477,16 @@ export function fillSegment(seg, markup) {
         box.appendChild(em);
       } else addChars(box, p.t, p.m ? (p.it ? "mirror italic" : "mirror") : p.u ? "flip" : "");
     } else {
-      const r = document.createElement("ruby");
-      if (p.g) r.className = "italic";
+      // Japanese and Chinese place the reading themselves, over its base (style.css html.ja .ruby / .rt): plain spans there, as WebKit keeps an <rt> in
+      // the row whatever its position, and each reading then took a row of its own on iPhones and in Safari (GitHub issue 16). English keeps the
+      // browser's own ruby.
+      const r = document.createElement(ORIG ? "span" : "ruby");
+      const rubyClass = (base, italic) => [base, italic && "italic"].filter(Boolean).join(" ");
+      if (ORIG || p.g) r.className = rubyClass(ORIG && "ruby", p.g);
       const from = chars.length;
       addChars(r, p.base);
-      const rt = document.createElement("rt");
-      if (p.rubyItalic) rt.className = "italic";
+      const rt = document.createElement(ORIG ? "span" : "rt");
+      if (ORIG || p.rubyItalic) rt.className = rubyClass(ORIG && "rt", p.rubyItalic);
       // the reading's letters fill in across its base (0xc0684, listing 0xc09d4-0xc0ab4: N2-120)
       const letters = [];
       const at = p.rubyAt || [], len = p.rubyLen || [...p.ruby].length;
@@ -513,18 +554,32 @@ export function renderLogPage(box, records, wrap = null) {
 // (the game dims it with its line, 0x391a0).
 const BLINK = typeof navigator !== "undefined" && /Chrome\//.test(navigator.userAgent || "");
 function dimReadings(seg, v) {
-  if (!BLINK) return;
+  if (!BLINK || ORIG) return;   // (Japanese readings are placed by the port, inside their line: style.css html.ja rt)
   for (const rt of seg.querySelectorAll("rt")) rt.style.opacity = v;
 }
 
+// Ciel-sensei's balloons (window styles 3-32): how far a row may run from the text's left edge and stay on the balloon's picture, in stage pixels.
+// The game's table gives each balloon a text width (system.json windows, style[5] x 3) that runs 30 to 400 px past the picture's edge: the original
+// and the Tsukihimates text break their balloon rows by hand, short of it, and are set as they are. Text laid over the English that does not
+// (Aniplex's official lines, which the official engine breaks itself; Portuguese and later translations) wraps at this width instead, so its rows
+// stay on the picture. Measured from the pictures by the fit page (web-dev/fit/fit.js insideWidths: the least of where the picture ends right of
+// each row that lies inside it, less 8 px); each is wider than the widest Tsukihimates row in its balloon.
+export const BALLOON_INSIDE = {
+  3: 792, 4: 796, 5: 1084, 6: 1120, 7: 1452, 8: 1475, 9: 804, 10: 788, 11: 1088, 12: 1111, 13: 1445, 14: 1478, 15: 825, 16: 814, 17: 1073,
+  18: 1133, 19: 1411, 20: 1459, 21: 861, 22: 810, 23: 1141, 24: 1116, 25: 1455, 26: 1459, 27: 805, 28: 788, 29: 1106, 30: 1109, 31: 1464, 32: 1478,
+};
+
 export class TextBox {
   constructor() {
+    // balloon rows wrap inside the picture (BALLOON_INSIDE) for text laid over the English, not for the original's or Tsukihimates' own rows
+    this.insideBalloons = !ORIG && LAYERS.length > 0;
     this.speed = 22;       // ms per letter; 0 shows at once
     this.charFade = true;  // "Text display" (config +0x61, all text): letters fade in as typed, or appear whole
     this.eraseAtOnce = false;   // "Read text display" (config +0x62): earlier lines "Fade out" (0) or dim at once (1)
     this.history = [];     // backlog records (log, logChoice), oldest first
     this.logged = 0;       // lines logged so far, counting those the log has dropped
     this.dropped = false;  // the 800-record log has let its oldest go
+    this.onLine = null;    // (line) each line logged, as plain text, for whoever listens (main.js: the desktop app's text feed)
     this.pageParts = [];
     this.lines = [];       // the page's lines in order, the last the current one: {segs, timer, T, k}
     this.run = null;       // the line being typed: {chars, n, t (the @t index), front, insta, lo, ruby, fresh, ended, done}
@@ -660,24 +715,25 @@ export class TextBox {
     // Where the text goes, in stage pixels: the first balloon's text origin, and the second's when there is one (see placeCurrent).
     // The row width stays the first style's (0x34defc by F1105).
     const origin = (s, ox, oy) => ({ left: (s[1] + s[3] + ox) * 1.5 - 3, top: (s[2] + s[4] + oy) * 1.5 - 11 });
-    this.first = st && st[0] && w.style >= 3 ? { ...origin(st, off("x", w.x), off("y", w.y)), width: st[5] * 3 } : null;
-    this.second = this.first && st2 && st2[0] && w.style2 >= 3 ? { ...origin(st2, off("x", w.x2), off("y", w.y2)), width: st[5] * 3 } : null;
+    const rowWidth = st ? (this.insideBalloons && BALLOON_INSIDE[w.style] ? Math.min(st[5] * 3, BALLOON_INSIDE[w.style]) : st[5] * 3) : 0;
+    this.first = st && st[0] && w.style >= 3 ? { ...origin(st, off("x", w.x), off("y", w.y)), width: rowWidth } : null;
+    this.second = this.first && st2 && st2[0] && w.style2 >= 3 ? { ...origin(st2, off("x", w.x2), off("y", w.y2)), width: rowWidth } : null;
     if (!p || !box) return;
     this.balloon = !!(st && st[0] && w.style >= 3);
-    if (this.balloon) document.fonts?.load?.('42px "SeuratPro"');   // the balloon's face (N2-21), fetched before its first letter is typed
+    if (this.balloon) document.fonts?.load?.(ZH ? '45.6px "SeuratProZh"' : ORIG ? '45.6px "SeuratProJa"' : '42px "SeuratPro"');   // the balloon's face (N2-21), fetched before its first letter is typed
     if (!this.balloon) {
       const file = (w.style >= 0 && w.style <= 2 && st?.[0]) || "txtwindow01-1920";
-      p.style.background = `url("/assets/ui/DISP_PARTS_JA/${file}.webp") 0 0 / 100% 100% no-repeat`;
+      p.style.background = `url("${asset(`/assets/ui/DISP_PARTS_JA/${file}.webp`)}") 0 0 / 100% 100% no-repeat`;
       box.style.left = box.style.width = box.style.top = "";
       box.classList.remove("balloon");
     } else {
-      const [file, x, y, tx, ty, width] = st;
+      const [file, x, y, tx, ty] = st;
       const ox = off("x", w.x), oy = off("y", w.y);
-      p.style.background = `url("/assets/ui/DISP_PARTS_JA/${file}.webp") ${(x + ox) * 1.5}px ${(y + oy) * 1.5}px no-repeat`;
+      p.style.background = `url("${asset(`/assets/ui/DISP_PARTS_JA/${file}.webp`)}") ${(x + ox) * 1.5}px ${(y + oy) * 1.5}px no-repeat`;
       // the table's text origin in stage pixels, less what the game's cells put above and left of the port's line box (measured on native frames, styles 3 and 5)
       box.style.left = `${(x + tx + ox) * 1.5 - 3}px`;
       box.style.top = `${(y + ty + oy) * 1.5 - 11}px`;
-      box.style.width = `${width * 3}px`;
+      box.style.width = `${rowWidth}px`;
       box.classList.add("balloon");
     }
     // the second balloon's picture; the line it holds is placed as it is added (placeCurrent), and goes back with the balloon
@@ -686,7 +742,7 @@ export class TextBox {
     if (st2 && st2[0] && w.style2 >= 3) {
       if (!p2) { p2 = document.createElement("div"); p2.id = "panel2"; p.after(p2); }
       const [file, x, y] = st2;
-      p2.style.background = `url("/assets/ui/DISP_PARTS_JA/${file}.webp") ${(x + off("x", w.x2)) * 1.5}px ${(y + off("y", w.y2)) * 1.5}px no-repeat`;
+      p2.style.background = `url("${asset(`/assets/ui/DISP_PARTS_JA/${file}.webp`)}") ${(x + off("x", w.x2)) * 1.5}px ${(y + off("y", w.y2)) * 1.5}px no-repeat`;
       p2.style.display = "";
     } else if (p2) p2.style.display = "none";
     this.render();
@@ -950,6 +1006,7 @@ export class TextBox {
   // A restored page (a save's HTML): its lines from the segments' line numbers, earlier lines at their dim level, as
   // a load leaves them (0x813e0 sets their timers to -1).
   adoptPage() {
+    if (ORIG) spanReadings(el());
     const lines = [];
     for (const s of el().querySelectorAll(".seg")) {
       const n = Number(s.dataset?.line ?? lines.length);
@@ -1016,24 +1073,27 @@ export class TextBox {
     this.finish();
     const ln = this.lines.at(-1);
     if (!ln) return null;
+    // a load, Quick Jump or going back types the line on screen again without logging it (a load empties the log): onLine still hears it
+    const line = lineText(ln);
+    if (line.trim()) this.tell(line);
     const chars = [], ruby = [];
     let t = 0;
     for (const seg of ln.segs) {
       if (seg.dataset?.t) t = chars.length + Number(seg.dataset.t);
       for (const c of seg.querySelectorAll(".ch")) {
-        const reading = c.closest("rt");
+        const reading = c.closest(READING);
         c.classList.remove("on");
         c.style.opacity = "";
         if (reading) continue;
         const copies = Number(c.dataset?.n) || 1;   // a glyph strip takes its cells' typing time
         for (let k = 0; k < copies; k++) chars.push(c);
       }
-      for (const r of seg.querySelectorAll("ruby")) {
-        const base = [...r.querySelectorAll(".ch")].filter((c) => !c.closest("rt"));
+      for (const r of seg.querySelectorAll(RUBY)) {
+        const base = [...r.querySelectorAll(".ch")].filter((c) => !c.closest(READING));
         if (!base.length) continue;
         const from = chars.indexOf(base[0]);
-        const letters = [...r.querySelectorAll("rt .ch")];
-        const len = Number(r.querySelector("rt")?.dataset?.len) || letters.length;
+        const letters = [...r.querySelectorAll(":is(rt, .rt) .ch")];
+        const len = Number(r.querySelector(READING)?.dataset?.len) || letters.length;
         if (letters.length) ruby.push({ from, to: from + base.length, letters, at: letters.map((c, k) => Number(c.dataset?.at ?? k)), len });
       }
     }
@@ -1081,6 +1141,7 @@ export class TextBox {
   log(markup, voice = null, { inline = false, pageEnd = false, skips = null, glue = false, color = 0, edge = 0 } = {}) {
     const p = plain(markup);
     if (!p.trim()) return;
+    this.tell(p);
     this.logged++;
     const part = { markup, color, edge, seq: this.logged };
     const last = this.history.at(-1);
@@ -1092,9 +1153,15 @@ export class TextBox {
   // the choice's own rewind point (taken just before) is the one whose count is a row's seq - 1.
   logChoice(labels, skips = null) {
     if (!labels.length) return;
+    this.tell(labels.map(plain).join("\n"));
     this.logged++;
     labels.forEach((label, i) => this.push({ kind: "choice", text: plain(label), seq: this.logged, voice: null, pageEnd: i === labels.length - 1,
       skips: skips ? skips.slice() : null, glue: false, parts: [{ markup: label, color: 0, edge: 0, seq: this.logged }] }));
+  }
+
+  // A line (an inline message's piece on its own, a choice's rows together) to onLine; nothing there can stop the story.
+  tell(line) {
+    try { this.onLine?.(line); } catch { /* the story goes on */ }
   }
 
   push(record) {

@@ -8,8 +8,13 @@ import { LogoDust, LogoShards, MenuCursor, MENU_COLUMN, MENU_FADE, drawTitlePart
   SCROLLBAR, ScrollBarFx, BACKLOG, logPages, CONFIG, ConfigScroll, configFollow, configMove, configStep, sliderValue,
   SampleFx, NOTICE, NoticeFx, voiceScrollMax, wheelPixels, hitBoxPixels, STORY_HIT, SYSTEM_HIT } from "./uifx.js";
 import { ACTIONS, MENU_KEYS, MOUSE, SLOTS, canBind, keyLabel, keyName } from "./keys.js";
-import { chapterNamed, menuChapter } from "./chapters.js";
+import { PadConfig, leftStickScrollY, padControlsList } from "./gamepad.js";
+import { chapterNamed, localizedChapter, menuChapter, sceneName } from "./chapters.js";
 import { TOUCH, TOUCH_CONTROLS, TOUCH_HINTS, barPlace } from "./touch.js";
+import { JA, ZH, PT, RU, ORIG, LANG, asset, has } from "./lang.js";
+import { say } from "./words.js";
+import { KeptArt } from "./kept.js";
+import { MEMORY } from "./memory.js";
 const PHASES = {
   // script prefix -> [column, row] in system_phasetitle_ja. The route of each is inferred from the script names.
   "00": [2, 7], "01": [0, 1], "02": [0, 2], "03": [0, 3], "04": [0, 4], "05_00": [2, 8], "05_01": [0, 5],
@@ -32,7 +37,7 @@ export const PHASE_NAMES = [
   ["Vermillion Vestiges II", "The Moon's Surface", "Mirage", "Stone of Eternity", "Moon Princess", "Rainbow in the Night", "Daylight Blue", "Prologue", "Infernal River of Blood II"],
 ];
 
-const url = (pack, name) => `/assets/ui/${pack}/${name}.webp`;
+const url = (pack, name) => asset(`/assets/ui/${pack}/${name}.webp`);
 
 // A piece of an atlas at a place on the 1920 x 1080 stage.
 export function sprite(pack, name, x, y, w, h, sx = 0, sy = 0, cls = "") {
@@ -40,6 +45,13 @@ export function sprite(pack, name, x, y, w, h, sx = 0, sy = 0, cls = "") {
   d.className = `sp ${cls}`;
   d.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;background-image:url("${url(pack, name)}");background-position:${-sx}px ${-sy}px;`;
   return d;
+}
+
+// The system menu's large pictures (kept.js): in the Android app a canvas the page keeps drawn, once it has been read; else, and everywhere else, the
+// picture as a sprite of its own size w x h from the sheet's corner, as before.
+export const kept = new KeptArt({ url: (p) => asset(`/assets/ui/${p}.webp`) });
+function picture(pack, name, x, y, w, h, cls = "") {
+  return kept.take(`${pack}/${name}`, x, y, cls) || sprite(pack, name, x, y, w, h, 0, 0, cls);
 }
 
 // A button with normal, hover and pressed art side by side in the atlas.
@@ -108,7 +120,13 @@ export const NOTE_LABEL = { cap: 13, width: 43, base: 26, stem: 2, word: "Note."
   font: '"Eurostile", "Microgramma", "DIN Alternate", "Bahnschrift", "Inter", system-ui, sans-serif' };
 // A word in that lettering, as a small picture drawn at twice its size: { el, width, pad } with the word's right end `pad`
 // short of the picture's and its baseline NOTE_LABEL.base down. Null where there is no canvas.
-function noteLabel(text) {
+// A chapter's picture with its name for readers of the page, where the language has one for it (Russian: chapters.js localizedChapter).
+function named(el, chapter) {
+  if (chapter?.art) { el.setAttribute("role", "img"); el.setAttribute("aria-label", chapter.name); }
+  return el;
+}
+// (trim: the strokes pared to the game's light lettering; Russian's words are drawn as the face has them, pared Cyrillic loses its thin strokes)
+function noteLabel(text, trim = true) {
   const T = NOTE_LABEL, K = 2, pad = 4;
   try {
     const el = document.createElement("canvas"), probe = el.getContext("2d");
@@ -131,7 +149,7 @@ function noteLabel(text) {
     g.textBaseline = "alphabetic";
     g.fillStyle = T.colour;
     g.fillText(text, 0, 0);
-    if (pare > 0.05) {
+    if (trim && pare > 0.05) {
       g.globalCompositeOperation = "destination-out";
       g.lineJoin = "round";
       g.lineWidth = pare;
@@ -152,23 +170,24 @@ export const QUICK_BAR = { w: 117, h: 62, y: 29, pitch: 118, zone: 40 };
 // the buttons the game has no plate for.
 const PANEL_ART = { w: 220, h: 62, x: 10, dx: 232, y: 9, dy: 72, clean: 2, hole: [84, 136], edge: 12,
   ink: { icon: [74, 146, 14], word: [56, 167, 3] }, words: [5, 6],
-  text: { size: 32, base: 44, pare: 0.9, sample: "Q.SAVE", width: 88, font: '"PT Sans Narrow", "Ubuntu Condensed", "Arial Narrow", "PT Sans Narrow Bundled", "Segoe UI", "Helvetica Neue", Arial, sans-serif',
+  text: { size: 32, base: 44, pare: 0.9, sample: "Q.SAVE", width: 88, margin: 12, font: '"PT Sans Narrow", "Ubuntu Condensed", "Arial Narrow", "PT Sans Narrow Bundled", "Segoe UI", "Helvetica Neue", Arial, sans-serif',
     rows: [["rgba(30, 30, 30, .62)", "rgba(0, 0, 0, .5)", 7], ["rgba(242, 246, 248, .95)", "rgba(110, 195, 255, .95)", 9],
       ["rgba(231, 247, 255, .95)", "rgba(150, 228, 255, .95)", 9], ["rgba(237, 255, 255, .78)", "rgba(255, 255, 255, .9)", 6]] } };
 // The sheet of the bar's buttons, one column a button and the art's four rows, as a picture's address; null where it
 // cannot be made (the art missing, no canvas). A button with a plate in the game (def.art) is that plate cut to the new
 // width: the bare plate drawn narrower, its ends kept, and the plate's own middle with its mark laid over it, blended at
-// the sides. The others are the bare plate with their word drawn as the game's two words are.
-export function quickBarArt(defs, B) {
+// the sides. The others are the bare plate with their word drawn as the game's two words are. recolour: given, the finished sheet's pixels (RGBA)
+// are handed to it before the picture is made, for plates in a colour other than the panel's blue (home.js EXTRA_PLATES).
+export function quickBarArt(defs, B, recolour = null) {
   return new Promise((done) => {
     if (typeof Image === "undefined") { done(null); return; }
     const img = new Image();
     img.onerror = () => done(null);
-    img.onload = () => { try { done(drawQuickBar(img, defs, B)); } catch (e) { console.warn("quick bar:", e.message); done(null); } };
+    img.onload = () => { try { done(drawQuickBar(img, defs, B, recolour)); } catch (e) { console.warn("quick bar:", e.message); done(null); } };
     img.src = url("MODEPNL_PARTS_JA", "mode_panel_btn_ja");
   });
 }
-function drawQuickBar(img, defs, B) {
+function drawQuickBar(img, defs, B, recolour = null) {
   const A = PANEL_ART, W = B.w, H = A.h, N = A.w;
   const src = document.createElement("canvas");
   src.width = img.naturalWidth; src.height = img.naturalHeight;
@@ -234,9 +253,11 @@ function drawQuickBar(img, defs, B) {
       const word = document.createElement("canvas");
       word.width = W; word.height = H;
       const w = word.getContext("2d"), label = d.label.toUpperCase();
-      w.translate(W / 2, T.base);
-      w.scale(squeeze, 1);
       w.font = `400 ${T.size}px ${T.font}`;
+      // (a word wider than its plate, as the opening page's Japanese and Chinese ones can be: drawn narrower to fit, its ends kept clear)
+      const fit = Math.min(1, (W - 2 * T.margin) / ((w.measureText(label).width || 1) * squeeze));
+      w.translate(W / 2, T.base);
+      w.scale(squeeze * fit, 1);
       w.textAlign = "center";
       w.textBaseline = "alphabetic";
       w.fillStyle = fill;
@@ -255,6 +276,7 @@ function drawQuickBar(img, defs, B) {
       g.restore();
     });
   }
+  if (recolour) { const im = g.getImageData(0, 0, sheet.width, sheet.height); recolour(im.data); g.putImageData(im, 0, 0); }
   return sheet.toDataURL("image/png");
 }
 // The mode panel's strip H high, for a touch device's panels (TOUCH.bar): modepanel_window's lower edge as it is, under
@@ -273,6 +295,20 @@ export const HINTS = {
   "Change page": ["Tab"], Scroll: ["Wheel", "Page Up / Down"], "Quick jump": ["Enter", "Click"], "Replay voice": ["V", "Click its mark"],
   Picture: ["\u2190 \u2192", "Click"], Zoom: ["Wheel", "\u2191 \u2193"], Fill: ["Enter"], Reset: ["Home"], "Change key": ["Enter", "Click"],
 };
+// Japanese: the hint bar's words as the game's own help band has them (the original's picture of its labels, in DISP_PARTS_JA). A label the game
+// has no word for (the port's own: Fill, the flowchart's plate) stays as it is.
+export const HINTS_JA = { Start: "決定", Back: "戻る", Choose: "決定", Move: "移動", "Cursor movement": "カーソル移動", "Change page": "ページ変更", Scroll: "スクロール",
+  "Quick jump": "クイックジャンプ", "Replay voice": "ボイス再生", Picture: "画像の切替", Zoom: "拡大・縮小", Reset: "初期化", "Change key": "変更" };
+// Chinese: the same, as the Chinese patch's picture of the labels has them.
+export const HINTS_ZH = { Start: "确定", Back: "返回", Choose: "确定", Move: "移动", "Cursor movement": "光标移动", "Change page": "页面变更", Scroll: "滚动",
+  "Quick jump": "快速跳转", "Replay voice": "语音播放", Picture: "图像的切换", Zoom: "扩大・缩小", Reset: "初始化", "Change key": "变更" };
+// Portuguese (the user, 2026-11-17: "translate all pages there in pt too"): the labels, and the mouse's part of each entry; the keys keep their names.
+export const HINTS_PT = { Start: "Começar", Back: "Voltar", Choose: "Escolher", Move: "Mover", "Cursor movement": "Mover o cursor", "Change page": "Mudar de página",
+  Scroll: "Rolar", "Quick jump": "Salto rápido", "Replay voice": "Repetir a voz", Picture: "Trocar imagem", Zoom: "Zoom", Fill: "Preencher", Reset: "Redefinir",
+  "Change key": "Mudar tecla" };
+export const KEYS_PT = { Click: "Clique", "Right click": "Botão direito", Wheel: "Roda do mouse", "Click START": "Clique em START", "Click its mark": "Clique na marca" };
+const HINT_WORDS = JA ? HINTS_JA : ZH ? HINTS_ZH : PT ? HINTS_PT : {};
+const HINT_KEYS = PT ? KEYS_PT : {};
 // The system menu background's sparkles, one set for the whole session (menuBackground; 0xb34bc8), drawn on one canvas
 // that the newest background takes.
 export const menuSparkles = { set: null, star: null, owner: null, canvas: null, render: null };
@@ -285,6 +321,14 @@ class SparkleGL {
     const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
     if (!gl) return;
     this.gl = gl;
+    this.setup();
+    this.ok = true;
+    // a context the browser takes away is asked for again and made again in the new one (as renderer.js restore)
+    canvas.addEventListener?.("webglcontextlost", (e) => e.preventDefault());
+    canvas.addEventListener?.("webglcontextrestored", () => { this.tex = null; this.setup(); });
+  }
+  setup() {
+    const gl = this.gl;
     const shader = (type, src) => {
       const s = gl.createShader(type);
       gl.shaderSource(s, src); gl.compileShader(s);
@@ -311,7 +355,6 @@ void main() { vec4 t = texture(tex, v); o = vec4(t.rgb * t.a * a, t.a * a); }`))
     const at = (name, n, off) => { const l = gl.getAttribLocation(prog, name); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 20, off); };
     at("pos", 2, 0); at("uv", 2, 8); at("alpha", 1, 16);
     this.tex = null;
-    this.ok = true;
   }
   draw(set, img) {
     const gl = this.gl;
@@ -456,14 +499,21 @@ export class UI {
   // ---- screen plumbing -----------------------------------------------------------------------------------
   // Animations belonging to the screen on show: stopped when it changes.
   animate(fn) { (this.fx ||= []).push(frameLoop(fn)); }
+  onStop(fn) { (this.cleanups ||= []).push(fn); }
   // fn after n frames of the screen on show (stopped with it); a hidden tab draws no frames, so after the time as well
   after(n, fn) {
     let t = 0, done = false;
-    const go = () => { if (!done) { done = true; fn(); } };
+    const go = () => { if (!done) { done = true; clearTimeout(timer); fn(); } };
+    const timer = setTimeout(() => { if (!done && this.fx?.length) go(); }, (n * 1000) / 60 + 400);
     this.animate((dt) => { if (!done && (t += dt) >= n) go(); });
-    setTimeout(() => { if (!done && this.fx?.length) go(); }, (n * 1000) / 60 + 400);
+    this.onStop(() => { done = true; clearTimeout(timer); });
   }
-  stopFx() { for (const stop of this.fx || []) stop(); this.fx = []; }
+  stopFx() {
+    for (const stop of this.fx || []) stop();
+    this.fx = [];
+    for (const clean of this.cleanups || []) clean();
+    this.cleanups = [];
+  }
 
   // ---- the windows over everything (the system's questions and notices) ------------------------------------------
   // They have their own updates and layer: 0x49f00 and 0x49750 run every frame whatever the screen does (the task table
@@ -496,9 +546,10 @@ export class UI {
   begin(screen, { blur = false, keepPanel = false, title = null } = {}) {
     const live = this.titleLive;
     if (live && title === "hold") {
-      Object.assign(live, { fx: this.fx || [], items: this.items, sel: this.sel, keyFn: this.keyFn });
+      Object.assign(live, { fx: this.fx || [], cleanups: this.cleanups || [], items: this.items, sel: this.sel, keyFn: this.keyFn });
       live.page.style.pointerEvents = "none";
       this.fx = [];
+      this.cleanups = [];
     } else {
       this.stopFx();
       if (title !== "resume") this.dropTitle();
@@ -514,6 +565,8 @@ export class UI {
     this.backSound = undefined;
     this.keyFn = null;
     this.screenFocus = this.screenClose = this.screenRight = this.columnTook = null;   // the column's hooks belong to the screen that set them
+    this.analogViewer = false;
+    this.binding = false;       // (a wait for a key on the Controls page ends with its screen)
     this.menuBusy = false;      // a fade of the system menu or of the screen beside it is running: no keys, no pointer (N2-30, N2-135)
     this.menuHidden = false;    // the column's cursor goes out whatever has the focus (0x4c370, states 0xe and 0xf)
     this.menuLevel = 1;
@@ -524,8 +577,9 @@ export class UI {
     if (live && title === "resume") {
       this.root.appendChild(live.page);
       live.page.style.pointerEvents = "";
-      Object.assign(this, { fx: live.fx, items: live.items, sel: live.sel, keyFn: live.keyFn });
+      Object.assign(this, { fx: live.fx, cleanups: live.cleanups || [], items: live.items, sel: live.sel, keyFn: live.keyFn });
       live.fx = null;
+      live.cleanups = null;
       return live.page;
     }
     if (live && title === "hold") this.root.appendChild(live.page);
@@ -538,6 +592,7 @@ export class UI {
   // The title kept under Config or Load, dropped with whatever follows it.
   dropTitle() {
     for (const stop of this.titleLive?.fx || []) stop();
+    for (const clean of this.titleLive?.cleanups || []) clean();
     this.titleLive = null;
   }
 
@@ -546,6 +601,8 @@ export class UI {
     this.dropTitle();
     this.cancelSystemWindows();
     this.keyFn = null;
+    this.analogViewer = false;
+    this.binding = false;
     this.menuBusy = false;
     this.screen = null;
     this.root.style.display = "none";
@@ -666,21 +723,41 @@ export class UI {
   }
 
   // The hint bar along the bottom: what the keys and the mouse do on this screen, on the game's translucent band (native
-  // 0x4a8f0 drew the controller's buttons there). labels: the screen's entries by name (HINTS above).
+  // 0x4a8f0 drew the controller's buttons there). labels: the screen's entries by name (HINTS above), or [name, keys] for
+  // a screen's own keys under a name another screen has (the flowchart's zoom).
+  fillHelpBar(bar, entries) {
+    bar.textContent = "";
+    const padOn = !!this.pad?.active;
+    const pHints = padOn ? this.pad.hints(this.screen) : null;
+    for (const [label, own] of entries) {
+      const hint = document.createElement("span");
+      hint.className = "hint";
+      // when a controller is active, show its prompts; on a touch device without a controller, what a finger does instead
+      const keys = padOn
+        ? (pHints[label] || own || HINTS[label] || [])
+        : this.touch ? TOUCH_HINTS[label] : own ? own : label === "Replay voice" ? [this.keys?.label("voice") || "V", ...HINTS[label].slice(1)] : HINTS[label] || [];
+      if (!keys) continue;
+      // (Russian's words for the keys and the entries are among its page words: words.js say)
+      for (const key of keys) hint.append(Object.assign(document.createElement("kbd"), { textContent: RU ? say(key) : HINT_KEYS[key] || key }));
+      hint.append(Object.assign(document.createElement("span"), { className: "hint-label", textContent: RU ? say(label) : HINT_WORDS[label] || label }));
+      bar.append(hint);
+    }
+  }
+
+  refreshHints() {
+    if (!this.root?.querySelectorAll) return;
+    for (const bar of this.root.querySelectorAll(".helpbar")) {
+      if (bar._entries) this.fillHelpBar(bar, bar._entries);
+    }
+  }
+
   helpBar(page, labels) {
     const bar = document.createElement("div");
     bar.className = "helpbar";
-    bar.setAttribute("aria-label", labels.join(", "));
-    for (const label of labels) {
-      const hint = document.createElement("span");
-      hint.className = "hint";
-      // on a touch device, what a finger does instead (touch.js TOUCH_HINTS); an entry with nothing to say is left out
-      const keys = this.touch ? TOUCH_HINTS[label] : label === "Replay voice" ? [this.keys?.label("voice") || "V", ...HINTS[label].slice(1)] : HINTS[label] || [];
-      if (!keys) continue;
-      for (const key of keys) hint.append(Object.assign(document.createElement("kbd"), { textContent: key }));
-      hint.append(Object.assign(document.createElement("span"), { className: "hint-label", textContent: label }));
-      bar.append(hint);
-    }
+    const entries = labels.map((l) => (Array.isArray(l) ? l : [l, null]));
+    bar._entries = entries;
+    bar.setAttribute("aria-label", entries.map(([label]) => label).join(", "));
+    this.fillHelpBar(bar, entries);
     page.appendChild(bar);
     return bar;
   }
@@ -1131,8 +1208,8 @@ export class UI {
   // Config and Load run without them (0x8e200 calls the config's 0x2b460 / 0x2c810 and the save screen itself). Without
   // the exported tables, the chapter by the script's name.
   header(page) {
-    page.append(sprite("MENU_PARTS_JA", "system_titlebg", 0, 0, 1920, 392));
-    page.append(sprite("MENU_PARTS_JA", "system_scenebg", 752, 0, 1168, 80));
+    page.append(picture("MENU_PARTS_JA", "system_titlebg", 0, 0, 1920, 392));
+    page.append(picture("MENU_PARTS_JA", "system_scenebg", 752, 0, 1168, 80));
     page.append(sprite("MENU_PARTS_JA", "underline", MENU_COLUMN.underline[0], MENU_COLUMN.underline[1], 1920, 16));
     const T = this.vm.system?.saves;
     const story = this.vm.running || this.vm.restoring;
@@ -1141,14 +1218,19 @@ export class UI {
     s.className = "scene-name";
     let chapter;
     if (T) {
-      chapter = menuChapter(T.phaseCells[f23 >= 0 && f23 < 38 ? f23 : 0]);
-      s.textContent = f22 >= 1 ? T.sceneNames[f22] || "" : "";
+      chapter = localizedChapter(menuChapter(T.phaseCells[f23 >= 0 && f23 < 38 ? f23 : 0]));
+      s.textContent = f22 >= 1 ? sceneName(T.sceneNames[f22]) || "" : "";
     } else {
       const [c, r] = phaseOf(this.vm.script ? this.vm.script.name : "00_00");
-      chapter = chapterNamed(PHASE_NAMES[c][r]);
-      s.textContent = PHASE_NAMES[c][r] || "";
+      chapter = localizedChapter(chapterNamed(PHASE_NAMES[c][r]));
+      s.textContent = chapter?.name || PHASE_NAMES[c][r] || "";
     }
-    this.chapterTitle(page, chapter);
+    // Japanese and Chinese: the game's own picture of the chapter, its cell of the sheet (the names are written out only because the translation's did not
+    // fit). Russian too, where its sheet has the chapter (its translators redrew the sheet, the names fitted to the cells).
+    const drawn = ORIG || (chapter?.art && has("ui/MENU_PARTS_JA/system_phasetitle_ja.webp"));
+    const cell = drawn && T ? T.phaseCells[f23 >= 0 && f23 < 38 ? f23 : 0] : null;
+    if (drawn && cell) { if (cell[2] - cell[0] > 1) page.append(named(sprite("MENU_PARTS_JA", "system_phasetitle_ja", 8, 0, cell[2] - cell[0], cell[3] - cell[1], cell[0], cell[1], "chapter-art"), chapter)); }
+    else this.chapterTitle(page, chapter);
     page.append(s);
     this.nowPlaying(page, s);
   }
@@ -1215,7 +1297,7 @@ export class UI {
     page.append(box);
     // "Audio Track" over it, above the band's line, as "Note." stands over the scene name: its right end set in from the
     // title's by as much, in that label's lettering (noteLabel)
-    const label = noteLabel(N.label);
+    const label = noteLabel(RU ? say(N.label) : N.label, !RU);
     if (!label) return;
     label.el.className = "np-label";
     label.el.setAttribute("aria-hidden", "true");
@@ -1237,7 +1319,7 @@ export class UI {
   column(page, active) {
     const M = MENU_COLUMN;
     const gap = this.touch ? TOUCH.columnStep - M.step : 0;   // a touch device: the same rows, further apart
-    page.append(sprite("MENU_PARTS_JA", "menu_window", M.window[0], M.window[1], 312, 1080));
+    page.append(picture("MENU_PARTS_JA", "menu_window", M.window[0], M.window[1], 312, 1080));
     // The cursor (native 0x4c370): systemcursor_line's strip (16, 8)-(344, 32), drawn after the buttons, added,
     // anchored at its top centre (flags 0x11) at (66, 56.41 + 31.11 r) of 640 x 448, so its bright row lies along the
     // label's baseline (the strip runs past the 224-px picture; that part is empty); systemcursor_light from its top
@@ -1343,11 +1425,11 @@ export class UI {
   menuBackground(page, { settled = false, fade = null } = {}) {
     const bg = document.createElement("div");
     bg.className = "menubg";
-    const base = sprite("DISP_PARTS_JA", "menuBG01_upscale", 0, 0, 1920, 1080);
+    const base = picture("DISP_PARTS_JA", "menuBG01_upscale", 0, 0, 1920, 1080);
     bg.append(base);
     const bands = MENU_BANDS.map((band) => {
       const [name] = band;
-      const el = sprite("DISP_PARTS_JA", name, 0, 0, 0, 0);
+      const el = picture("DISP_PARTS_JA", name, 0, 0, 0, 0);
       el.dataset.name = name;
       bg.append(el);
       return { band, el };
@@ -1552,11 +1634,15 @@ export class UI {
   // and come back the moment it starts to close (0xb34b44 goes to 0 with state 3, N2-176). Resolves at that moment too:
   // the callers (0x50fc0 cases 7-9 and 0x13) go on while it fades out.
   // live: a function giving the text afresh each frame (the loading screen's count, main.js).
-  notify(text, { hold = NOTICE.hold, held = false, live = null } = {}) {
+  // pressed: called for a press that does not close it (a held notice: the opening page's update stops its download so, home.js)
+  // passive: the port's own "Loading" over a story waiting for its pictures (main.js). It takes no keys or clicks and leaves any other
+  // notice alone, since it can come at any moment, over any screen.
+  // centred: the port's own notices (home.js: updates, languages) have their lines centred on the window as a whole; the game's own keep its
+  // first line where the game draws a notice's line, the others below it (style.css .dialog.notice).
+  notify(text, { hold = NOTICE.hold, held = false, live = null, pressed = null, passive = false, centred = false } = {}) {
     const fx = new NoticeFx(hold, held);
     // A notice still up goes as this one comes (0x4abe0: the other slot's state is set to 3, the lock cleared)
-    this.noticeFx?.close();
-    this.noticeFx = fx;
+    if (!passive) { this.noticeFx?.close(); this.noticeFx = fx; }
     const done = new Promise((res) => {
       const box = document.createElement("div");
       box.className = "dialog notice";
@@ -1568,13 +1654,25 @@ export class UI {
       q.textContent = text.replace("^", "\n");
       box.append(win, q);
       this.overlay().prepend(box);
-      const keep = this.keyFn;
+      const centre = () => {
+        if (!centred) return;
+        const row = parseFloat(getComputedStyle(q).lineHeight) || 64, rows = Math.max(1, Math.round(q.offsetHeight / row));
+        q.style.transform = rows > 1 ? `translateY(${(-(rows - 1) * row) / 2}px)` : "";
+      };
+      centre();
+      // (the keys under a notice this one takes over from, not that notice's own: it gives none back once this one has them)
+      let keep = this.keyFn;
+      while (keep?.under !== undefined) keep = keep.under;
       const keys = (e) => {
-        if (e.key === "Enter" || e.key === " " || e.key === "Escape" || e.key === "Backspace") fx.press();
+        if (e.key === "Enter" || e.key === " " || e.key === "Escape" || e.key === "Backspace") { if (!fx.press() && !e.repeat) pressed?.(); }
         return true;
       };
-      this.keyFn = keys;
-      box.addEventListener("click", (e) => { e.stopPropagation(); fx.press(); });
+      keys.under = keep;
+      if (passive) box.style.pointerEvents = "none";
+      else {
+        this.keyFn = keys;
+        box.addEventListener("click", (e) => { e.stopPropagation(); if (!fx.press()) pressed?.(); });
+      }
       let released = false;
       const release = () => {
         if (released) return;
@@ -1588,7 +1686,7 @@ export class UI {
         win.style.opacity = String(fx.t);
         win.style.transform = `scale(${fx.scale})`;
         q.style.visibility = fx.t === 1 ? "visible" : "hidden";
-        if (live) { const now = live(); if (now !== q.textContent) q.textContent = now; }
+        if (live) { const now = live(); if (now !== q.textContent) { q.textContent = now; centre(); } }
       };
       set();
       // (0x49750 also runs in the frame that opened it: frameLoop's first dt of 0 counts as that frame)
@@ -1679,6 +1777,8 @@ export class UI {
       n.className = "savenote";
       n.textContent = rec.note || "";
       info.append(n);
+      // a save made in the other language: its line as this language has it
+      if ((rec.lang || "en") !== LANG && this.vm?.noteIn) this.vm.noteIn(rec).then((t) => { if (n.isConnected) n.textContent = t; });
     };
     // Up / Down step along the list and repeat, wrapping only on a fresh press (0x50fc0 state 2).
     const stepRow = (d) => (e) => {
@@ -1737,13 +1837,18 @@ export class UI {
           chapter = menuChapter(T.phaseCells[Math.max(0, Math.min(37, f23(rec)))]);
           const scene = document.createElement("div");
           scene.className = "slotscene";
-          scene.textContent = T.sceneNames[Number(rec.vars?.F022) || 0] || "";
+          scene.textContent = sceneName(T.sceneNames[Number(rec.vars?.F022) || 0]) || "";
           r.append(scene);
         } else {
           const [c, rr] = phaseOf(rec.name);
           chapter = chapterNamed(PHASE_NAMES[c][rr]);
         }
-        if (chapter) {
+        chapter = localizedChapter(chapter);
+        // Japanese and Chinese: the row's own picture of the chapter (SAVE_PARTS_JA/savetitle, its cell by F023: 0x4f240); Russian where its sheet has it
+        const drawn = ORIG || (chapter?.art && has("ui/SAVE_PARTS_JA/savetitle.webp"));
+        const art = drawn && T ? T.saveTitleCells?.[Math.max(0, Math.min(37, f23(rec)))] : null;
+        if (art) { if (art[2] - art[0] > 1) r.append(sprite("SAVE_PARTS_JA", "savetitle", 359, 121, art[2] - art[0], art[3] - art[1], art[0], art[1], "slottitle-art")); }
+        else if (chapter) {
           const t = document.createElement("div");
           t.className = "slottitle";
           if (chapter.day !== null) {
@@ -1801,18 +1906,21 @@ export class UI {
     for (const { rec, kind, slot: i } of entries) {
       const act = () => {
         if (mode !== "save") { if (rec) load(rec); return; }
-        const write = () => {
+        // back: the Overwrite? window's way back to the list (ui.dialog), for a save that is not made after all
+        const write = (back) => {
           const made = this.env.makeSave();
-          if (!made) { this.sound(2); return; }   // no checkpoint yet (0xf17ff2)
-          saves[i] = made;
+          if (!made) { back?.(); this.sound(2); return; }   // no checkpoint yet (0xf17ff2)
+          const next = { ...saves, [i]: made };
           // "Saving" (0x50fc0 case 7 / 0xf: 0x4abe0(183, 1200), held by 0x4abd0(1)) stays at least 30 frames and until the
           // write is done (case 8), then closes with sound 1; the list comes back 40 frames later (case 9). A failed
           // write shows SYSMES 186 instead ("Saving Failed. / Data may be Corrupted.").
           try {
-            localStorage.setItem(this.saveKey, JSON.stringify(saves));
+            localStorage.setItem(this.saveKey, JSON.stringify(next));
+            saves[i] = made;   // (only once it is stored: a write that failed leaves the list showing what storage has)
             this.env.savedNow?.();
           } catch (e) {
             console.warn(e);
+            back?.();
             this.notify(this.vm.system?.messages?.["186"] || "Saving Failed.^Data may be Corrupted.");
             return;
           }
@@ -1907,14 +2015,15 @@ export class UI {
   // picture: a save's picture shown under the question (Quick Load, 0x89590; the question moves up to y 160 and the
   // buttons down to 261.5 of 448, the picture framed in black from y 200, about 72 x 52 units wide, 0x4ae90), as the
   // question shows only at t = 1.
-  dialog(question, yes, no, { kind = "system", startNo = false, picture = null, saveAsk = false } = {}) {
+  // (three: a question of three lines, the port's own, set a little smaller so that it stands clear of the buttons)
+  dialog(question, yes, no, { kind = "system", startNo = false, picture = null, saveAsk = false, three = false } = {}) {
     if (!this.root.querySelector(".page")) this.begin("dialog");
     const story = kind === "story";
     const prev = { items: this.items, sel: this.sel, backFn: this.backFn, backSound: this.backSound, horizontal: this.horizontal };
     const restore = () => { Object.assign(this, prev); if (prev.sel >= 0) this.select(prev.sel); };
     if (!no) no = (r) => r();
     const box = document.createElement("div");
-    box.className = story ? "dialog story" : "dialog";
+    box.className = story ? "dialog story" : three ? "dialog three" : "dialog";
     const backdrop = sprite("DIALOG_PARTS_JA", "dialog_BG", 0, 0, 1920, 1080);
     const win = document.createElement("div");
     win.className = "dialog-win";
@@ -2054,7 +2163,8 @@ export class UI {
   // (0x4e170 state 5): No goes back to it, Yes sends it up (state 6 -> 4).
   confirmSystem(question, opts = {}) {
     return new Promise((res) => {
-      if (this.open) { this.dialog(question, () => res(true), () => { res(false); }, opts); return; }
+      // over a screen that is up (a gallery movie's skip question): the screen has its items and its Back again as the window goes
+      if (this.open) { this.dialog(question, (back) => { back(); res(true); }, (back) => { back(); res(false); }, opts); return; }
       const fromPanel = this.panelOpen;
       this.begin("dialog", { keepPanel: fromPanel });
       this.dialog(question, () => { this.close(); if (fromPanel) this.closePanel(); res(true); }, () => { this.close(); res(false); }, opts);
@@ -2556,6 +2666,7 @@ export class UI {
       this.audio?.stopTests?.();   // 0x2b5c0: the SE Test (0x9cf90) and interface handle 4 (0x9b740(4))
       this.sound(2);
       state = "out";
+      page.style.pointerEvents = "none";   // the pointer waits for the fade as the keys do: a key slot clicked now would wait for a key on a page that is going
       if (fromTitle) { bgFade.set(-CONFIG.rate); this.env.titleHold?.(false); }   // 0x2c558: 0x49630(-0.024) -> 0x1b20(0)
       then = typeof next === "function" ? next : () => (fromTitle ? this.titleBack() : this.system({ back: true }));
       setTimeout(() => { if (state === "out" && page.isConnected && then) { const fn = then; then = null; fn(); } }, 1000);
@@ -2597,7 +2708,7 @@ export class UI {
     });
     const release = () => { C.hold = null; };
     addEventListener("pointerup", release);
-    this.animate(() => { if (!page.isConnected) removeEventListener("pointerup", release); });
+    this.onStop(() => removeEventListener("pointerup", release));
     const itemAt = ({ row, col }) => (row === -1 ? tabItems[col] : C.grid[row]?.[col]);
     const go = (to) => {
       if (to === "column") {
@@ -2628,14 +2739,11 @@ export class UI {
     };
     addEventListener("keydown", stickKeys, true);
     addEventListener("keyup", stickKeys, true);
+    this.onStop(() => { removeEventListener("keydown", stickKeys, true); removeEventListener("keyup", stickKeys, true); });
     this.animate(() => {
-      if (!page.isConnected) { removeEventListener("keydown", stickKeys, true); removeEventListener("keyup", stickKeys, true); return; }
+      if (!page.isConnected) return;
       const pads = globalThis.navigator?.getGamepads?.() || [];
-      stick = 0;
-      for (const pad of pads) {
-        const v = pad && pad.mapping === "standard" ? pad.axes?.[1] ?? 0 : 0;
-        if (Math.abs(v) >= 7849 / 32767) stick += Math.trunc(-v * 128);
-      }
+      stick = leftStickScrollY(pads);
       if (sticks.has("PageUp")) stick += 128;
       if (sticks.has("PageDown")) stick -= 128;
       stick = Math.max(-128, Math.min(128, stick));
@@ -2778,39 +2886,127 @@ export class UI {
   // The Controls page: the keyboard map (keys.js) with a button for each key, then the menus' fixed keys and the mouse.
   // (The game's page was a picture of the controller, conf_manual0_ja.) A click or Enter on a key waits for the next
   // key pressed and gives it to that action, taking it from any other; Esc leaves it as it was, Backspace or Delete
-  // empties it. "Reset to defaults" puts the game's settings and these keys back.
+  // empties it. "Reset to defaults" puts the game's settings and these keys back. Its words are in Chinese in Chinese (words.js say).
+  // Controller settings and live button map appended to the Controls page (desktop and touch alike).
+  buildControllerSection(page, topY, startRow) {
+    const L = KEYPAGE;
+    const cfg = this.pad?.config || new PadConfig();
+    const detected = () => this.pad?.detectedStyle || "xbox";
+    const labels = () => cfg.labels(detected());
+    const div = (cls, text, css) => { const d = document.createElement("div"); d.className = cls; if (text !== undefined) d.textContent = text; if (css) d.style.cssText = css; return d; };
+    page.under.append(div("keyhead", say("Controller"), `left:${L.x}px;top:${topY}px;width:${L.w}px;height:${L.head}px;line-height:${L.head}px;`));
+    const optY = topY + L.head;
+    const btnW = L.slotX[1] + L.slot[0] - L.slotX[0];
+    const layoutText = () => {
+      const m = cfg.layout;
+      if (m === "south") return say("South (A / \u2715)");
+      if (m === "east") return say("East (A / \u25cb)");
+      return `${say("Auto")} (${labels().confirm} / ${labels().cancel})`;
+    };
+    const styleNames = { auto: "Auto", xbox: "Xbox", playstation: "PlayStation", nintendo: "Nintendo" };
+    const styleText = () => (cfg.style === "auto" ? `${say("Auto")} (${styleNames[labels().style]})` : styleNames[cfg.style]);
+
+    const makeBtn = (row, y, label, onClick) => {
+      page.under.append(div("keyrow", say(label), `left:${L.x}px;top:${y}px;width:${L.w}px;height:${L.row}px;line-height:${L.row}px;`));
+      const b = document.createElement("button");
+      b.className = "keyslot";
+      b.style.cssText = `left:${L.slotX[0]}px;top:${y + (L.row - L.slot[1]) / 2}px;width:${btnW}px;height:${L.slot[1]}px;`;
+      b.setAttribute("aria-label", say(label));
+      b.setSelected = (on) => b.classList.toggle("sel", on);
+      b.placeY = y;
+      this.confWidget(page.widgets, b, row, 0, onClick, { sound: 1 });
+      return b;
+    };
+
+    const capEls = [];
+    const refresh = () => {
+      layoutBtn.textContent = layoutText();
+      styleBtn.textContent = styleText();
+      const rows = padControlsList(labels());
+      rows.forEach(([, what], k) => { if (capEls[k]) capEls[k].textContent = what; });
+      this.refreshHints();
+    };
+    const layoutBtn = makeBtn(startRow, optY, "Confirm / Cancel", () => { cfg.cycleLayout(); refresh(); });
+    const styleBtn = makeBtn(startRow + 1, optY + L.row, "Button prompts", () => { cfg.cycleStyle(); refresh(); });
+
+    const rows = padControlsList(labels());
+    const half = (L.w - L.gap) / 2, x2 = L.x + half + L.gap;
+    const halfCount = Math.ceil(rows.length / 2);
+    const listTop = optY + 2 * L.row;
+    rows.forEach(([label, what], k) => {
+      const col = k < halfCount ? 0 : 1;
+      const idx = col === 0 ? k : k - halfCount;
+      const x = col === 0 ? L.x : x2;
+      const y = listTop + idx * L.row;
+      page.under.append(div("keyrow", say(label), `left:${x}px;top:${y}px;width:${half}px;height:${L.row}px;line-height:${L.row}px;`));
+      const cap = div("keycap", what, `left:${x + 410}px;top:${y + (L.row - L.slot[1]) / 2}px;height:${L.slot[1]}px;line-height:${L.slot[1]}px;`);
+      page.over.append(cap);
+      capEls.push(cap);
+    });
+    refresh();
+    return listTop + halfCount * L.row;
+  }
+
+  // The Desktop section (desktop app only, when its info says Rich Presence is there): one switch for Discord.
+  buildDesktopSection(page, topY, startRow) {
+    const L = KEYPAGE;
+    const div = (cls, text, css) => { const d = document.createElement("div"); d.className = cls; if (text !== undefined) d.textContent = text; if (css) d.style.cssText = css; return d; };
+    page.under.append(div("keyhead", say("Desktop"), `left:${L.x}px;top:${topY}px;width:${L.w}px;height:${L.head}px;line-height:${L.head}px;`));
+    const y = topY + L.head;
+    page.under.append(div("keyrow", say("Discord Rich Presence"), `left:${L.x}px;top:${y}px;width:${L.w}px;height:${L.row}px;line-height:${L.row}px;`));
+    const b = document.createElement("button");
+    b.className = "keyslot";
+    b.style.cssText = `left:${L.slotX[0]}px;top:${y + (L.row - L.slot[1]) / 2}px;width:${L.slot[0]}px;height:${L.slot[1]}px;`;
+    b.placeY = y;
+    const paint = () => {
+      const on = !!this.env.settings.discordPresence;
+      b.textContent = say(on ? "On" : "Off");
+      b.classList.toggle("none", !on);
+      b.setAttribute("aria-pressed", String(on));
+      b.setAttribute("aria-label", `${say("Discord Rich Presence")}: ${say(on ? "On" : "Off")}`);
+    };
+    b.setSelected = (on) => b.classList.toggle("sel", on);
+    paint();
+    this.confWidget(page.widgets, b, startRow, 0, () => { this.env.setSetting("discordPresence", !this.env.settings.discordPresence); paint(); }, { sound: 1 });
+    return y + L.row;
+  }
+
   buildControlsPage(pageBox) {
     const C = this.conf, M = this.confMem, K = this.keys;
     const L = KEYPAGE, rowsY = L.top + L.head;
     const menuTop = rowsY + ACTIONS.length * L.row + L.gap, fixedRows = Math.max(MENU_KEYS.length, MOUSE.length);
-    const height = menuTop + L.head + fixedRows * L.row + L.foot - CONFIG.clip[1];
+    const padTop = menuTop + L.head + fixedRows * L.row + L.gap;
+    const padRows = Math.ceil(padControlsList(new PadConfig().labels()).length / 2);
+    const padBottom = padTop + L.head + (2 + padRows) * L.row;
+    const desktop = !!this.env.presenceAvailable?.();
+    const height = padBottom + (desktop ? L.gap + L.head + L.row : 0) + L.foot - CONFIG.clip[1];
     const page = this.configScroll(pageBox, Math.max(0, height - CONFIG.clip[3]), M?.scroll[2] ?? 0);
     C.scroll = page.scroll;
     const div = (cls, text, css) => { const d = document.createElement("div"); d.className = cls; if (text !== undefined) d.textContent = text; if (css) d.style.cssText = css; return d; };
     const head = (text, x, y, w) => page.under.append(div("keyhead", text, `left:${x}px;top:${y}px;width:${w}px;height:${L.head}px;line-height:${L.head}px;`));
     const line = (text, x, y, w) => page.under.append(div("keyrow", text, `left:${x}px;top:${y}px;width:${w}px;height:${L.row}px;line-height:${L.row}px;`));
     const cap = (text, x, y) => page.over.append(div("keycap", text, `left:${x}px;top:${y + (L.row - L.slot[1]) / 2}px;height:${L.slot[1]}px;line-height:${L.slot[1]}px;`));
-    head("Keyboard", L.x, L.top, L.w);
-    page.under.append(div("keynote", "Click a key to change it.  Esc cancels, Backspace clears.", `left:${L.x}px;top:${L.top}px;width:${L.w - 24}px;height:${L.head}px;line-height:${L.head}px;`));
+    head(say("Keyboard"), L.x, L.top, L.w);
+    page.under.append(div("keynote", say("Click a key to change it.  Esc cancels, Backspace clears."), `left:${L.x}px;top:${L.top}px;width:${L.w - 24}px;height:${L.head}px;line-height:${L.head}px;`));
     const slots = [];
-    const refresh = () => { for (const s of slots) { const k = K?.keys(s.id)[s.slot]; s.el.textContent = k ? keyLabel(k) : "—"; s.el.classList.toggle("none", !k); } };
+    const refresh = () => { for (const s of slots) { const k = K?.keys(s.id)[s.slot]; s.el.textContent = k ? say(keyLabel(k)) : "—"; s.el.classList.toggle("none", !k); } };
     // The next key pressed is the slot's; a press of the mouse anywhere leaves it.
     const bind = (s) => {
       if (!K || this.binding) return;
       const keep = this.keyFn;
       this.binding = true;
       s.el.classList.add("wait");
-      s.el.textContent = "Press a key";
+      s.el.textContent = say("Press a key");
       const end = (sound) => {
         this.binding = false;
-        this.keyFn = keep;
+        if (this.keyFn === capture) this.keyFn = keep;   // (not over another screen's keys, should the page have gone meanwhile)
         s.el.classList.remove("wait");
         removeEventListener("pointerdown", cancel, true);
         refresh();
         if (sound !== undefined) this.sound(sound);
       };
       const cancel = () => end();
-      this.keyFn = (e) => {
+      const capture = (e) => {
         const name = keyName(e);
         if (e.repeat) return true;
         if (name === "Escape") end(2);
@@ -2818,16 +3014,17 @@ export class UI {
         else if (canBind(name)) { K.set(s.id, s.slot, name); end(1); }
         return true;
       };
+      this.keyFn = capture;
       setTimeout(() => { if (this.binding) addEventListener("pointerdown", cancel, true); });
     };
     ACTIONS.forEach((a, row) => {
       const y = rowsY + row * L.row;
-      line(a.label, L.x, y, L.w);
+      line(say(a.label), L.x, y, L.w);
       for (let slot = 0; slot < SLOTS; slot++) {
         const b = document.createElement("button");
         b.className = "keyslot";
         b.style.cssText = `left:${L.slotX[slot]}px;top:${y + (L.row - L.slot[1]) / 2}px;width:${L.slot[0]}px;height:${L.slot[1]}px;`;
-        b.setAttribute("aria-label", `${a.label}, key ${slot + 1}`);
+        b.setAttribute("aria-label", `${say(a.label)}, ${say("key")} ${slot + 1}`);
         b.setSelected = (on) => b.classList.toggle("sel", on);
         b.placeY = y;
         const s = { id: a.id, slot, el: b };
@@ -2838,34 +3035,43 @@ export class UI {
     refresh();
     // the keys that are the same on every menu, and the mouse, side by side
     const half = (L.w - L.gap) / 2, x2 = L.x + half + L.gap;
-    head("Menus", L.x, menuTop, half);
-    head("Mouse", x2, menuTop, half);
+    head(say("Menus"), L.x, menuTop, half);
+    head(say("Mouse"), x2, menuTop, half);
     MENU_KEYS.forEach(([label, keys], k) => {
       const y = menuTop + L.head + k * L.row;
-      line(label, L.x, y, half);
-      cap(keys.map(keyLabel).join(" / "), L.x + 300, y);
+      line(say(label), L.x, y, half);
+      cap(keys.map((n) => say(keyLabel(n))).join(" / "), L.x + 300, y);
     });
     MOUSE.forEach(([label, what], k) => {
       const y = menuTop + L.head + k * L.row;
-      line(label, x2, y, half);
-      cap(what, x2 + 360, y);
+      line(say(label), x2, y, half);
+      cap(say(what), x2 + 360, y);
     });
+    this.buildControllerSection(page, padTop, ACTIONS.length);
+    if (desktop) this.buildDesktopSection(page, padBottom + L.gap, ACTIONS.length + 2);
     page.order();
   }
 
-  // The Controls page on a touch device: what a finger does (touch.js TOUCH_CONTROLS), in the rows of the keyboard's page.
+  // The Controls page on a touch device: what a finger does (touch.js TOUCH_CONTROLS), in the rows of the keyboard's page,
+  // followed by the Controller section for Bluetooth/USB gamepads and, in the desktop app, the Desktop section.
   buildTouchPage(pageBox) {
     const C = this.conf, M = this.confMem, L = KEYPAGE, rowsY = L.top + L.head;
-    const height = rowsY + TOUCH_CONTROLS.length * L.row + L.foot - CONFIG.clip[1];
+    const padTop = rowsY + TOUCH_CONTROLS.length * L.row + L.gap;
+    const padRows = Math.ceil(padControlsList(new PadConfig().labels()).length / 2);
+    const padBottom = padTop + L.head + (2 + padRows) * L.row;
+    const desktop = !!this.env.presenceAvailable?.();
+    const height = padBottom + (desktop ? L.gap + L.head + L.row : 0) + L.foot - CONFIG.clip[1];
     const page = this.configScroll(pageBox, Math.max(0, height - TOUCH.config.height), M?.scroll[2] ?? 0);
     C.scroll = page.scroll;
     const div = (cls, text, css) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; d.style.cssText = css; return d; };
-    page.under.append(div("keyhead", "Touch", `left:${L.x}px;top:${L.top}px;width:${L.w}px;height:${L.head}px;line-height:${L.head}px;`));
+    page.under.append(div("keyhead", say("Touch"), `left:${L.x}px;top:${L.top}px;width:${L.w}px;height:${L.head}px;line-height:${L.head}px;`));
     TOUCH_CONTROLS.forEach(([label, how], k) => {
       const y = rowsY + k * L.row;
-      page.under.append(div("keyrow", label, `left:${L.x}px;top:${y}px;width:${L.w}px;height:${L.row}px;line-height:${L.row}px;`));
-      page.over.append(div("keycap", how, `left:${L.x + 520}px;top:${y + (L.row - L.slot[1]) / 2}px;height:${L.slot[1]}px;line-height:${L.slot[1]}px;`));
+      page.under.append(div("keyrow", say(label), `left:${L.x}px;top:${y}px;width:${L.w}px;height:${L.row}px;line-height:${L.row}px;`));
+      page.over.append(div("keycap", say(how), `left:${L.x + 520}px;top:${y + (L.row - L.slot[1]) / 2}px;height:${L.slot[1]}px;line-height:${L.slot[1]}px;`));
     });
+    this.buildControllerSection(page, padTop, 0);
+    if (desktop) this.buildDesktopSection(page, padBottom + L.gap, 2);
     page.order();
   }
 
@@ -2915,6 +3121,7 @@ export class UI {
     const page = this.begin("log", { blur: false });
     const div = (cls) => Object.assign(document.createElement("div"), { className: cls });
     const veil = div("logveil"), fg = div("logfg"), list = div("logscroll"), inner = div("loglist");
+    if (MEMORY.log) list.classList.add("layered");   // a layer a page on an iPhone or iPad (memory.js log)
     list.append(inner);
     fg.append(list);
     page.append(veil, fg);
@@ -3115,7 +3322,10 @@ export class UI {
       };
       box.onclick = (e) => { e.stopPropagation(); if (fx.state === 2) press(); };
       const DIRS = { ArrowDown: "down", ArrowUp: "up", ArrowLeft: "left", ArrowRight: "right" };
+      // A screen opened over the choice (the menu, Save / Load, a Yes / No) has the keys: ui.key stops them only from going further,
+      // not from this listener on the same window, so without this a Down and Enter in the menu also moved and took the choice.
       const onKey = (e) => {
+        if (this.open) return;
         if (DIRS[e.key]) fx.key(DIRS[e.key], !e.repeat);
         else if (e.key === "Enter" || e.key === " ") press();
         else return;
@@ -3189,7 +3399,7 @@ export class UI {
   buildPanel() {
     const E = this.env, vm = this.vm;
     const story = () => vm.running && !vm.choosing;
-    const defs = [
+    const english = [
       // The game's first and fifth buttons (0x4e170 results 3 and 7, run by 0x40ed0): see main.js.
       { id: "prevScene", art: 0, label: "Prev Scene", tip: "Return to Previous Scene", fn: () => E.previousScene(), can: () => !!vm.previousScene(false) },
       { id: "rewind", art: 1, label: "Rewind", tip: "Previous Message", fn: () => E.rewind(false), can: () => vm.canRewind(false) },
@@ -3210,6 +3420,11 @@ export class UI {
       { id: "fullscreen", label: "Full", tip: "Full Screen: ON / OFF", fn: () => E.fullscreen(), on: () => !!document.fullscreenElement },
       { id: "menu", label: "Menu", tip: "System Menu", fn: () => E.menu() },
     ];
+    // (Russian: the buttons' names and captions in its words; the plates themselves are its own art. Its two plates with words on them, Quick Save
+    // and Quick Load, have wider words than the English sheet's, which a plate cut to the bar's width would clip: on the bar those two are lettered
+    // as the plates the game has none for are; on a touch device's panel too, whose plates take only the columns the English words lie in.)
+    const lettered = (d) => PANEL_ART.words.includes(d.art);
+    const defs = RU ? english.map((d) => ({ ...d, label: say(d.label), tip: say(d.tip), art: lettered(d) ? undefined : d.art })) : english;
     // A touch device's control panel (touch.js TOUCH.bar): the same buttons, the game's plates uncut and larger, in three rows
     // of five on the strip made as high, each with its name under it (there is no pointer to rest on a button for a caption).
     const TB = this.touch ? TOUCH.bar : null;
@@ -3225,7 +3440,7 @@ export class UI {
       b.setAttribute("aria-label", d.tip);
       const [bx, by] = TB ? barPlace(i, TB) : [x0 + i * B.pitch, B.y];
       b.style.cssText = `left:${bx}px;top:${by}px;width:${B.w}px;height:${B.h}px;`;
-      if (TB) b.append(Object.assign(document.createElement("div"), { className: "qname", textContent: TOUCH.names[d.id] || d.tip }));
+      if (TB) b.append(Object.assign(document.createElement("div"), { className: "qname", textContent: RU ? say(TOUCH.names[d.id] || d.tip) : TOUCH.names[d.id] || d.tip }));
       // the cell under the cursor again, added, at the arrival flash
       const lit = document.createElement("div");
       lit.className = "sp fx-add";
@@ -3283,7 +3498,7 @@ export class UI {
     if (keyboard) this.sound(3);
     p.open = true;
     p.keyboard = keyboard;
-    p.sel = keyboard && !this.touch ? p.defs.findIndex((d) => d.id === "auto") : -1;   // (a finger has no cursor to start on)
+    p.sel = keyboard && (!this.touch || this.pad?.active) ? p.defs.findIndex((d) => d.id === "auto") : -1;   // (a finger has no cursor to start on)
     p.hover = -1;
     this.renderPanel();
     p.el.classList.add("on");
@@ -3375,8 +3590,10 @@ export class UI {
       if (i !== p.sel) this.sound(0);
       p.sel = i;
     } else if (k === "Enter" || k === " ") {
-      if (p.sel >= 0) this.pressPanel(p.sel);
+      if (p.sel >= 0 && !e.repeat) this.pressPanel(p.sel);   // (a press: held, it switched Auto on and off at the keys' repeat)
     } else if (k === "ArrowUp" || k === "ArrowDown" || k === "Backspace" || k === "Escape" || this.keys?.action(e) === "bar") {
+      // a press sends the bar up, a key still held from the press that brought it down does not (main.js runAction "bar")
+      if (e.repeat) return true;
       this.sound(2);
       this.closePanel();
     } else return false;

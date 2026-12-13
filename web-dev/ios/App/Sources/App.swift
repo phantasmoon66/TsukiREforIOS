@@ -8,6 +8,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         tlog("app", "launch, version \(Config.version), commit \(Config.gitCommit), debug UI \(Config.debugUI)")
         DeviceInfo.logHeader()
         AssetStore.prepareDirectories()
+        _ = LangPacks.shared
         tlog("assets", AssetStore.summary())
         AudioSession.configure()
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
